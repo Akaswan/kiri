@@ -703,6 +703,69 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
     }
 
+    /// Total width of the ribbon: from the left edge of the first column to the right edge of
+    /// the last, gaps between columns included.
+    fn ribbon_width(&self) -> f64 {
+        if self.columns.is_empty() {
+            return 0.;
+        }
+        // column_x() chains a dummy one-past-the-end entry, whose X is the accumulated width of
+        // every column plus a trailing gap.
+        self.column_x(self.columns.len()) - self.options.layout.gaps
+    }
+
+    /// Range of view positions that keep the view inside the ribbon.
+    ///
+    /// Plenum never scrolls past either end of the ribbon: doing so would expose desktop
+    /// background beyond the configured gaps, which the layout exists to prevent. Returns `None`
+    /// when the constraint does not apply -- no columns, a fullscreen column that deliberately
+    /// ignores the working area, or a degenerate working area (struts wider than the output),
+    /// where there is nothing visible to cover in the first place.
+    fn view_pos_bounds(&self, idx: usize) -> Option<(f64, f64)> {
+        // `idx` can transiently point one past the end while columns are being added or
+        // removed; the caller fixes up the index right after, so skip clamping for that frame.
+        let col = self.columns.get(idx)?;
+        if col.sizing_mode().is_fullscreen() {
+            return None;
+        }
+
+        let gaps = self.options.layout.gaps;
+        let area = self.working_area;
+        if area.size.w <= 0. {
+            return None;
+        }
+
+        // View positions at which the ribbon is flush with the left and right edges of the
+        // working area, including the outer gap.
+        let min_pos = -gaps - area.loc.x;
+        let max_pos = self.ribbon_width() + gaps - area.size.w - area.loc.x;
+
+        // When the ribbon is narrower than the view there is no scrolling to constrain, and
+        // forcing an alignment here would override centering. Plenum's sizing rules keep the
+        // ribbon at least as wide as the view whenever a workspace is non-empty, so this is a
+        // transient state (a column mid-resize, or a client refusing its configure).
+        if max_pos <= min_pos {
+            return None;
+        }
+
+        Some((min_pos, max_pos))
+    }
+
+    /// Range of view offsets, relative to column `idx`, that keep the view inside the ribbon.
+    fn view_offset_bounds(&self, idx: usize) -> Option<(f64, f64)> {
+        let (lo, hi) = self.view_pos_bounds(idx)?;
+        let col_x = self.column_x(idx);
+        Some((lo - col_x, hi - col_x))
+    }
+
+    /// Clamps a view offset relative to column `idx` to the ribbon bounds.
+    fn clamp_view_offset(&self, idx: usize, offset: f64) -> f64 {
+        match self.view_offset_bounds(idx) {
+            Some((lo, hi)) => offset.clamp(lo, hi),
+            None => offset,
+        }
+    }
+
     fn animate_view_offset(&mut self, idx: usize, new_view_offset: f64) {
         self.animate_view_offset_with_config(
             idx,
@@ -717,6 +780,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         new_view_offset: f64,
         config: niri_config::Animation,
     ) {
+        let new_view_offset = self.clamp_view_offset(idx, new_view_offset);
+
         let new_col_x = self.column_x(idx);
         let old_col_x = self.column_x(self.active_column_idx);
         let offset_delta = old_col_x - new_col_x;
@@ -1035,8 +1100,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             // view_offset was left over and skip the animation.
             if was_empty {
                 self.view_offset = ViewOffset::Static(0.);
-                self.view_offset =
-                    ViewOffset::Static(self.compute_new_view_offset_for_column(None, idx, None));
+                let offset = self.compute_new_view_offset_for_column(None, idx, None);
+                self.view_offset = ViewOffset::Static(self.clamp_view_offset(idx, offset));
             }
 
             let prev_offset = (!was_empty && idx == self.active_column_idx + 1)
@@ -2258,11 +2323,26 @@ impl<W: LayoutElement> ScrollingSpace<W> {
     }
 
     pub fn view_pos(&self) -> f64 {
-        self.column_x(self.active_column_idx) + self.view_offset.current()
+        let pos = self.column_x(self.active_column_idx) + self.view_offset.current();
+        self.clamp_view_pos(pos)
     }
 
     pub fn target_view_pos(&self) -> f64 {
-        self.column_x(self.active_column_idx) + self.view_offset.target()
+        let pos = self.column_x(self.active_column_idx) + self.view_offset.target();
+        self.clamp_view_pos(pos)
+    }
+
+    /// Clamps an absolute view position to the ribbon bounds.
+    ///
+    /// Applied on read rather than only on write: a structural change (a column added, removed,
+    /// or resized) moves the ribbon's ends without necessarily triggering a view animation, which
+    /// would otherwise leave a stale stored offset pointing past the end. Clamping here means the
+    /// rendered view can never expose dead space regardless of how the stored offset got there.
+    fn clamp_view_pos(&self, pos: f64) -> f64 {
+        match self.view_pos_bounds(self.active_column_idx) {
+            Some((lo, hi)) => pos.clamp(lo, hi),
+            None => pos,
+        }
     }
 
     // HACK: pass a self.data iterator in manually as a workaround for the lack of method partial
@@ -3546,6 +3626,22 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                     "when view_offset_to_restore is set, \
                      the active column must be fullscreen or maximized"
                 );
+            }
+
+            // Plenum invariant: the rendered view never extends past either end of the ribbon,
+            // so no desktop background beyond the configured gaps is ever exposed.
+            if let Some((lo, hi)) = self.view_pos_bounds(self.active_column_idx) {
+                // Sub-pixel slack: positions are rounded to the output scale.
+                let slack = 1. / self.scale + 1e-6;
+                for (name, pos) in [
+                    ("view_pos", self.view_pos()),
+                    ("target_view_pos", self.target_view_pos()),
+                ] {
+                    assert!(
+                        lo - slack <= pos && pos <= hi + slack,
+                        "{name} {pos} must stay within the ribbon bounds [{lo}, {hi}]"
+                    );
+                }
             }
         }
     }
