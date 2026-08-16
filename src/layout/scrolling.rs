@@ -360,6 +360,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
     ) {
         let working_area = compute_working_area(parent_area, scale, options.layout.struts);
 
+        let prev_working_w = self.working_area.size.w;
+        let prev_offset = self.view_offset.stationary();
+
         for (column, data) in zip(&mut self.columns, &mut self.data) {
             column.update_config(view_size, working_area, parent_area, scale, options.clone());
             data.update(column);
@@ -373,7 +376,17 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         // Apply always-center and such right away.
         if !self.columns.is_empty() && !self.view_offset.is_gesture() {
-            self.animate_view_offset_to_column(None, self.active_column_idx, None);
+            if self.is_centering_focused_column() || prev_working_w <= 0. {
+                self.animate_view_offset_to_column(None, self.active_column_idx, None);
+            } else {
+                // Otherwise leave the view where it is. Reconfiguration happens for reasons that
+                // have nothing to do with the user's scroll position -- an output swap, a scale
+                // change, a bar mapping and shrinking the working area -- and snapping back to
+                // the active column each time silently changes which windows are on screen.
+                // Plenum can afford to keep it because the view is clamped to the ribbon, so
+                // there is no dead space for the old position to land in.
+                self.restore_view_offset(prev_offset / prev_working_w);
+            }
         }
     }
 

@@ -3975,6 +3975,29 @@ fn plenum_swap_monitor_workspaces_keeps_the_view_where_it_was() {
 
     // The workspace is now on output2, showing exactly what it showed before.
     assert_eq!(view_offset(&layout, "output2"), before);
+
+    // And it survives the working area changing again afterwards -- a bar mapping on the
+    // destination output, say, which arrives a frame or two after the swap itself.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::UpdateOutputLayoutConfig {
+                id: 2,
+                layout_config: Some(Box::new(niri_config::LayoutPart {
+                    struts: Some(Struts {
+                        left: FloatOrInt(0.),
+                        right: FloatOrInt(0.),
+                        top: FloatOrInt(48.),
+                        bottom: FloatOrInt(0.),
+                    }),
+                    ..Default::default()
+                })),
+            },
+            Op::CompleteAnimations,
+        ],
+    );
+
+    assert_eq!(view_offset(&layout, "output2"), before);
 }
 
 #[test]
