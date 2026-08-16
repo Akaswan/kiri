@@ -724,6 +724,29 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
     }
 
+    /// Column a new window should stack into, if it should stack rather than open its own.
+    ///
+    /// `None` means open a new column: either the ribbon has not reached two columns yet, or
+    /// the active column is full.
+    fn stack_target_column(&self) -> Option<usize> {
+        let limit = self.options.layout.stack_limit;
+        if limit <= 1 || self.columns.len() < 2 {
+            return None;
+        }
+
+        let col = self.columns.get(self.active_column_idx)?;
+        // A fullscreen or maximized column is not part of the ribbon's stacking; putting a
+        // window into it would be invisible to the user.
+        if !col.pending_sizing_mode().is_normal() {
+            return None;
+        }
+        if col.tiles.len() >= limit {
+            return None;
+        }
+
+        Some(self.active_column_idx)
+    }
+
     /// Applies Plenum's column width policy for the current column count.
     ///
     /// * One column fills the working area.
@@ -1023,6 +1046,16 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         is_full_width: bool,
         anim: Option<niri_config::Animation>,
     ) {
+        // Plenum's placement rule: the first two windows each get their own column, so the
+        // workspace reaches the locked 50/50 split. From the third on, windows stack into the
+        // active column until it hits the stack limit, and only then does the ribbon grow.
+        if col_idx.is_none() {
+            if let Some(idx) = self.stack_target_column() {
+                self.add_tile_to_column(idx, None, tile, activate);
+                return;
+            }
+        }
+
         let column = Column::new_with_tile(
             tile,
             self.view_size,

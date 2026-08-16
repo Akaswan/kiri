@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use insta::assert_snapshot;
+use niri_config::Config;
 use niri_ipc::SizeChange;
 use wayland_client::protocol::wl_surface::WlSurface;
 
@@ -35,7 +36,11 @@ fn create_window(f: &mut Fixture, id: ClientId, w: u16, h: u16) -> WlSurface {
 
 #[test]
 fn column_resize_waits_for_both_windows() {
-    let mut f = Fixture::new();
+    // One window per column: this test is about the resize transaction, so it wants explicit
+    // columns rather than Plenum's default stacking.
+    let mut config = Config::default();
+    config.layout.stack_limit = 1;
+    let mut f = Fixture::with_config(config);
     f.add_output(1, (1920, 1080));
     let id = f.add_client();
 

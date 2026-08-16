@@ -488,7 +488,7 @@ fn unfullscreen_of_tabbed_preserves_view_pos() {
         Op::FocusColumnRight,
     ];
 
-    let mut layout = check_ops(ops);
+    let mut layout = check_ops_with_options(super::plenum_options_no_stacking(), ops);
 
     // View pos is looking at the first window.
     assert_snapshot!(layout.active_workspace().unwrap().scrolling().view_pos(), @"-16");
@@ -541,7 +541,7 @@ fn unfullscreen_of_tabbed_via_change_to_normal_preserves_view_pos() {
         Op::FocusColumnRight,
     ];
 
-    let mut layout = check_ops(ops);
+    let mut layout = check_ops_with_options(super::plenum_options_no_stacking(), ops);
 
     // View pos is looking at the first window.
     assert_snapshot!(layout.active_workspace().unwrap().scrolling().view_pos(), @"-16");

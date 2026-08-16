@@ -1,0 +1,19 @@
+{"run_id":"1786917889-478010619","line":62,"new":{"module_name":"niri__tests__transactions","snapshot_name":"column_resize_waits_for_both_windows","metadata":{"source":"src/tests/transactions.rs","assertion_line":62,"expression":"window.format_recent_configures()"},"snapshot":""},"old":{"module_name":"niri__tests__transactions","metadata":{},"snapshot":"size: 936 × 516, bounds: 1888 × 1048, states: []"}}
+{"run_id":"1786917898-779149357","line":62,"new":{"module_name":"niri__tests__transactions","snapshot_name":"column_resize_waits_for_both_windows","metadata":{"source":"src/tests/transactions.rs","assertion_line":62,"expression":"window.format_recent_configures()"},"snapshot":""},"old":{"module_name":"niri__tests__transactions","metadata":{},"snapshot":"size: 936 × 516, bounds: 1888 × 1048, states: []"}}
+{"run_id":"1786917969-709630885","line":62,"new":{"module_name":"niri__tests__transactions","snapshot_name":"column_resize_waits_for_both_windows","metadata":{"source":"src/tests/transactions.rs","assertion_line":62,"expression":"window.format_recent_configures()"},"snapshot":""},"old":{"module_name":"niri__tests__transactions","metadata":{},"snapshot":"size: 936 × 516, bounds: 1888 × 1048, states: []"}}
+{"run_id":"1786918008-24027360","line":62,"new":{"module_name":"niri__tests__transactions","snapshot_name":"column_resize_waits_for_both_windows","metadata":{"source":"src/tests/transactions.rs","assertion_line":62,"expression":"window.format_recent_configures()"},"snapshot":""},"old":{"module_name":"niri__tests__transactions","metadata":{},"snapshot":"size: 936 × 516, bounds: 1888 × 1048, states: []"}}
+{"run_id":"1786918047-163302907","line":67,"new":null,"old":null}
+{"run_id":"1786918047-163302907","line":74,"new":null,"old":null}
+{"run_id":"1786918047-163302907","line":83,"new":null,"old":null}
+{"run_id":"1786918047-163302907","line":103,"new":null,"old":null}
+{"run_id":"1786918047-163302907","line":117,"new":null,"old":null}
+{"run_id":"1786918054-680496865","line":67,"new":null,"old":null}
+{"run_id":"1786918054-680496865","line":74,"new":null,"old":null}
+{"run_id":"1786918054-680496865","line":83,"new":null,"old":null}
+{"run_id":"1786918054-680496865","line":103,"new":null,"old":null}
+{"run_id":"1786918054-680496865","line":117,"new":null,"old":null}
+{"run_id":"1786918150-704278112","line":67,"new":null,"old":null}
+{"run_id":"1786918150-704278112","line":74,"new":null,"old":null}
+{"run_id":"1786918150-704278112","line":83,"new":null,"old":null}
+{"run_id":"1786918150-704278112","line":103,"new":null,"old":null}
+{"run_id":"1786918150-704278112","line":117,"new":null,"old":null}

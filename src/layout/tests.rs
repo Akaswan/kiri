@@ -3092,6 +3092,9 @@ fn preset_column_width_fixed_correct_with_border() {
     let options = Options {
         layout: niri_config::Layout {
             preset_column_widths: vec![PresetSize::Fixed(500)],
+            // One window per column, so the ribbon reaches three columns and preset widths
+            // apply.
+            stack_limit: 1,
             ..Default::default()
         },
         ..Default::default()
@@ -3105,6 +3108,7 @@ fn preset_column_width_fixed_correct_with_border() {
     let options = Options {
         layout: niri_config::Layout {
             preset_column_widths: vec![PresetSize::Fixed(500)],
+            stack_limit: 1,
             border: niri_config::Border {
                 off: false,
                 width: 5.,
@@ -3151,6 +3155,7 @@ fn preset_column_width_reset_after_set_width() {
     let options = Options {
         layout: niri_config::Layout {
             preset_column_widths: vec![PresetSize::Fixed(500), PresetSize::Fixed(1000)],
+            stack_limit: 1,
             ..Default::default()
         },
         ..Default::default()
@@ -3705,6 +3710,17 @@ fn plenum_ops(n: usize) -> Vec<Op> {
     ops
 }
 
+/// One window per column, so tests about column counts are not affected by stacking.
+fn plenum_options_no_stacking() -> Options {
+    Options {
+        layout: niri_config::Layout {
+            stack_limit: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 #[test]
 fn plenum_one_column_fills_the_working_area() {
     let layout = check_ops(plenum_ops(1));
@@ -3714,7 +3730,7 @@ fn plenum_one_column_fills_the_working_area() {
 
 #[test]
 fn plenum_two_columns_lock_to_an_even_split() {
-    let layout = check_ops(plenum_ops(2));
+    let layout = check_ops_with_options(plenum_options_no_stacking(), plenum_ops(2));
     let widths = column_widths(&layout);
     assert_eq!(widths.len(), 2);
     assert_eq!(widths[0], widths[1], "two columns must split evenly");
@@ -3724,7 +3740,7 @@ fn plenum_two_columns_lock_to_an_even_split() {
 
 #[test]
 fn plenum_three_columns_overflow_and_scroll() {
-    let layout = check_ops(plenum_ops(3));
+    let layout = check_ops_with_options(plenum_options_no_stacking(), plenum_ops(3));
     let widths = column_widths(&layout);
     assert_eq!(widths.len(), 3);
     // Past two columns the widths are no longer locked, but a floor of one third keeps the
@@ -3744,7 +3760,7 @@ fn plenum_closing_a_column_rebalances() {
     let mut ops = plenum_ops(2);
     ops.push(Op::CloseWindow(1));
     ops.push(Op::Communicate(0));
-    let layout = check_ops(ops);
+    let layout = check_ops_with_options(plenum_options_no_stacking(), ops);
     // Going from two columns back to one restores full width rather than leaving a gap.
     assert_eq!(column_widths(&layout), vec![1280. - 16. * 2.]);
 }
@@ -3755,9 +3771,61 @@ fn plenum_going_from_three_to_two_columns_locks_the_split() {
     ops.push(Op::CloseWindow(2));
     ops.push(Op::Communicate(0));
     ops.push(Op::Communicate(1));
-    let layout = check_ops(ops);
+    let layout = check_ops_with_options(plenum_options_no_stacking(), ops);
     let widths = column_widths(&layout);
     assert_eq!(widths.len(), 2);
     assert_eq!(widths[0], widths[1]);
     assert_eq!(widths[0] + widths[1] + 16. * 3., 1280.);
+}
+
+/// Number of tiles in each column of the active workspace, in ribbon order.
+fn column_tile_counts(layout: &Layout<TestWindow>) -> Vec<usize> {
+    let ws = layout.active_workspace().unwrap();
+    let mut by_x: Vec<f64> = ws
+        .tiles_with_render_positions()
+        .map(|(_, pos, _)| pos.x)
+        .collect();
+    by_x.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut counts = Vec::new();
+    for x in by_x {
+        match counts.last_mut() {
+            Some((prev, n)) if *prev == x => *n += 1,
+            _ => counts.push((x, 1usize)),
+        }
+    }
+    counts.into_iter().map(|(_, n)| n).collect()
+}
+
+#[test]
+fn plenum_first_two_windows_open_their_own_columns() {
+    let layout = check_ops(plenum_ops(2));
+    assert_eq!(column_tile_counts(&layout), vec![1, 1]);
+}
+
+#[test]
+fn plenum_third_window_stacks_into_the_active_column() {
+    let layout = check_ops(plenum_ops(3));
+    // The third window joins the active (second) column rather than growing the ribbon.
+    assert_eq!(column_tile_counts(&layout), vec![1, 2]);
+}
+
+#[test]
+fn plenum_stacking_stops_at_the_stack_limit() {
+    // Default stack limit is 3: windows 3 and 4 fill the active column, and the fifth starts a
+    // new one.
+    let layout = check_ops(plenum_ops(5));
+    assert_eq!(column_tile_counts(&layout), vec![1, 3, 1]);
+}
+
+#[test]
+fn plenum_stack_limit_is_configurable() {
+    let options = Options {
+        layout: niri_config::Layout {
+            stack_limit: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let layout = check_ops_with_options(options, plenum_ops(4));
+    assert_eq!(column_tile_counts(&layout), vec![1, 2, 1]);
 }

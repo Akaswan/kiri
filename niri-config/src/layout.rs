@@ -21,6 +21,8 @@ pub struct Layout {
     pub always_center_single_column: bool,
     pub empty_workspace_above_first: bool,
     pub default_column_display: ColumnDisplay,
+    /// How many windows a column may stack before a new column is started.
+    pub stack_limit: usize,
     pub gaps: f64,
     pub struts: Struts,
     pub background_color: Color,
@@ -44,6 +46,7 @@ impl Default for Layout {
             always_center_single_column: false,
             empty_workspace_above_first: false,
             default_column_display: ColumnDisplay::Normal,
+            stack_limit: 3,
             gaps: 16.,
             struts: Struts::default(),
             preset_window_heights: vec![
@@ -76,6 +79,7 @@ impl MergeWith<LayoutPart> for Layout {
             preset_window_heights,
             center_focused_column,
             default_column_display,
+            stack_limit,
             struts,
             background_color,
         );
@@ -120,6 +124,8 @@ pub struct LayoutPart {
     pub empty_workspace_above_first: Option<Flag>,
     #[knuffel(child, unwrap(argument, str))]
     pub default_column_display: Option<ColumnDisplay>,
+    #[knuffel(child, unwrap(argument))]
+    pub stack_limit: Option<usize>,
     #[knuffel(child, unwrap(argument))]
     pub gaps: Option<FloatOrInt<0, 65535>>,
     #[knuffel(child)]
