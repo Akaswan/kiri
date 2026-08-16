@@ -332,10 +332,6 @@ pub trait LayoutElement {
 
     fn take_animation_snapshot(&mut self) -> Option<LayoutElementRenderSnapshot>;
 
-    fn set_interactive_resize(&mut self, data: Option<InteractiveResizeData>);
-    fn cancel_interactive_resize(&mut self);
-    fn interactive_resize_data(&self) -> Option<InteractiveResizeData>;
-
     fn on_commit(&mut self, serial: Serial);
 }
 
@@ -475,11 +471,6 @@ struct DndHold<W: LayoutElement> {
 enum DndHoldTarget<WindowId> {
     Window(WindowId),
     Workspace(WorkspaceId),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct InteractiveResizeData {
-    pub(self) edges: ResizeEdge,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -4408,91 +4399,6 @@ impl<W: LayoutElement> Layout<W> {
         }
     }
 
-    pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for ws in &mut mon.workspaces {
-                        if ws.has_window(&window) {
-                            return ws.interactive_resize_begin(window, edges);
-                        }
-                    }
-                }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(&window) {
-                        return ws.interactive_resize_begin(window, edges);
-                    }
-                }
-            }
-        }
-
-        false
-    }
-
-    pub fn interactive_resize_update(
-        &mut self,
-        window: &W::Id,
-        delta: Point<f64, Logical>,
-    ) -> bool {
-        if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
-            if move_.tile.window().id() == window {
-                return false;
-            }
-        }
-
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for ws in &mut mon.workspaces {
-                        if ws.has_window(window) {
-                            return ws.interactive_resize_update(window, delta);
-                        }
-                    }
-                }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(window) {
-                        return ws.interactive_resize_update(window, delta);
-                    }
-                }
-            }
-        }
-
-        false
-    }
-
-    pub fn interactive_resize_end(&mut self, window: &W::Id) {
-        if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
-            if move_.tile.window().id() == window {
-                return;
-            }
-        }
-
-        match &mut self.monitor_set {
-            MonitorSet::Normal { monitors, .. } => {
-                for mon in monitors {
-                    for ws in &mut mon.workspaces {
-                        if ws.has_window(window) {
-                            ws.interactive_resize_end(Some(window));
-                            return;
-                        }
-                    }
-                }
-            }
-            MonitorSet::NoOutputs { workspaces, .. } => {
-                for ws in workspaces {
-                    if ws.has_window(window) {
-                        ws.interactive_resize_end(Some(window));
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
     pub fn move_workspace_down(&mut self) {
         let Some(monitor) = self.active_monitor() else {
             return;
@@ -4869,8 +4775,6 @@ impl<W: LayoutElement> Layout<W> {
             win.set_active_in_column(true);
             win.set_floating(move_.is_floating);
             win.set_activated(true);
-
-            win.set_interactive_resize(None);
 
             win.set_bounds(output_size(&move_.output).to_i32_round());
 

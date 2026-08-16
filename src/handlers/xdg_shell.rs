@@ -36,13 +36,12 @@ use smithay::wayland::xdg_foreign::{XdgForeignHandler, XdgForeignState};
 use tracing::field::Empty;
 
 use crate::input::move_grab::MoveGrab;
-use crate::input::resize_grab::ResizeGrab;
-use crate::input::{AnyStartData, DOUBLE_CLICK_TIME};
+use crate::input::AnyStartData;
 use crate::layout::ActivateWindow;
 use crate::niri::{CastTarget, PopupGrabState, State};
 use crate::utils::transaction::Transaction;
 use crate::utils::{
-    get_monotonic_time, output_matches_name, send_scale_transform, update_tiled_state, ResizeEdge,
+    get_monotonic_time, output_matches_name, send_scale_transform, update_tiled_state,
 };
 use crate::window::{InitialConfigureState, ResolvedWindowRules, Unmapped, WindowRef};
 
@@ -183,130 +182,14 @@ impl XdgShellHandler for State {
 
     fn resize_request(
         &mut self,
-        surface: ToplevelSurface,
+        _surface: ToplevelSurface,
         _seat: WlSeat,
-        serial: Serial,
-        edges: xdg_toplevel::ResizeEdge,
+        _serial: Serial,
+        _edges: xdg_toplevel::ResizeEdge,
     ) {
-        let wl_surface = surface.wl_surface();
-
-        let mut grab_start_data = None;
-
-        // See if this comes from a pointer grab.
-        let pointer = self.niri.seat.get_pointer().unwrap();
-        if pointer.has_grab(serial) {
-            if let Some(start_data) = pointer.grab_start_data() {
-                if let Some((focus, _)) = &start_data.focus {
-                    if focus.id().same_client_as(&wl_surface.id()) {
-                        grab_start_data = Some(AnyStartData::Pointer(start_data));
-                    }
-                }
-            }
-        }
-
-        // See if this comes from a touch grab.
-        if let Some(touch) = self.niri.seat.get_touch() {
-            if touch.has_grab(serial) {
-                if let Some(start_data) = touch.grab_start_data() {
-                    if let Some((focus, _)) = &start_data.focus {
-                        if focus.id().same_client_as(&wl_surface.id()) {
-                            grab_start_data = Some(AnyStartData::Touch(start_data));
-                        }
-                    }
-                }
-            }
-        }
-
-        // See if this comes from a tablet tool grab.
-        let mut tablet_tool = None;
-        self.niri.seat.tablet_seat().with_tools(|tools| {
-            'outer: for tool in tools.values() {
-                if tool.has_grab(serial) {
-                    if let Some(start_data) = tool.grab_start_data() {
-                        if let Some((focus, _)) = &start_data.focus {
-                            if focus.id().same_client_as(&wl_surface.id()) {
-                                grab_start_data = Some(AnyStartData::TabletTool(start_data));
-                                tablet_tool = Some(tool.clone());
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        let Some(start_data) = grab_start_data else {
-            return;
-        };
-
-        let Some((mapped, _)) = self.niri.layout.find_window_and_output(wl_surface) else {
-            return;
-        };
-
-        let edges = ResizeEdge::from(edges);
-        let window = mapped.window.clone();
-
-        // See if we got a double resize-click gesture.
-        let time = get_monotonic_time();
-        let last_cell = mapped.last_interactive_resize_start();
-        let mut last = last_cell.get();
-        last_cell.set(Some((time, edges)));
-
-        // Floating windows don't have either of the double-resize-click gestures, so just allow it
-        // to resize.
-        if mapped.is_floating() {
-            last = None;
-            last_cell.set(None);
-        }
-
-        if let Some((last_time, last_edges)) = last {
-            if time.saturating_sub(last_time) <= DOUBLE_CLICK_TIME {
-                // Allow quick resize after a triple click.
-                last_cell.set(None);
-
-                let intersection = edges.intersection(last_edges);
-                if intersection.intersects(ResizeEdge::LEFT_RIGHT) {
-                    // FIXME: don't activate once we can pass specific windows to actions.
-                    self.niri.layout.activate_window(&window);
-                    self.niri.layer_shell_on_demand_focus = None;
-                    self.niri.layout.toggle_full_width();
-                }
-                if intersection.intersects(ResizeEdge::TOP_BOTTOM) {
-                    self.niri.layer_shell_on_demand_focus = None;
-                    self.niri.layout.reset_window_height(Some(&window));
-                }
-                // FIXME: granular.
-                self.niri.queue_redraw_all();
-                return;
-            }
-        }
-
-        if !self
-            .niri
-            .layout
-            .interactive_resize_begin(window.clone(), edges)
-        {
-            return;
-        }
-
-        match start_data {
-            AnyStartData::Pointer(_) => {
-                let grab = ResizeGrab::new(start_data, window);
-                pointer.set_grab(self, grab, serial, Focus::Clear);
-            }
-            AnyStartData::Touch(_) => {
-                let touch = self.niri.seat.get_touch().unwrap();
-                let grab = ResizeGrab::new(start_data, window);
-                touch.set_grab(self, grab, serial);
-            }
-            AnyStartData::TabletTool(_) => {
-                let grab = ResizeGrab::new(start_data, window);
-                let time = get_monotonic_time().as_millis() as u32;
-                tablet_tool
-                    .unwrap()
-                    .set_grab(self, grab, time, serial, Focus::Clear);
-            }
-        }
+        // Interactive resize is not supported: Plenum derives all window geometry from the
+        // layout, so a client-driven resize has nothing to act on. Ignoring the request leaves
+        // the client in its configured size, which is the correct outcome here.
     }
 
     fn reposition_request(

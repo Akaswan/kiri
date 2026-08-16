@@ -1,4 +1,4 @@
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Ref, RefCell};
 use std::time::Duration;
 
 use niri_config::{Color, Config, CornerRadius, GradientInterpolation, WindowRule};
@@ -24,7 +24,7 @@ use wayland_backend::server::Credentials;
 use super::{ResolvedWindowRules, WindowRef};
 use crate::handlers::KdeDecorationsModeState;
 use crate::layout::{
-    ConfigureIntent, InteractiveResizeData, LayoutElement, LayoutElementRenderElement,
+    ConfigureIntent, LayoutElement, LayoutElementRenderElement,
     LayoutElementRenderSnapshot, SizingMode,
 };
 use crate::niri_render_elements;
@@ -44,7 +44,6 @@ use crate::utils::transaction::Transaction;
 use crate::utils::{
     get_credentials_for_surface, send_scale_transform, update_tiled_state,
     with_toplevel_last_uncommitted_configure, with_toplevel_role, with_toplevel_role_and_current,
-    ResizeEdge,
 };
 
 #[derive(Debug)]
@@ -126,14 +125,6 @@ pub struct Mapped {
 
     /// Pending transactions that have not been added as blockers for this window yet.
     pending_transactions: Vec<(Serial, Transaction)>,
-
-    /// State of an ongoing interactive resize.
-    interactive_resize: Option<InteractiveResize>,
-
-    /// Last time interactive resize was started.
-    ///
-    /// Used for double-resize-click tracking.
-    last_interactive_resize_start: Cell<Option<(Duration, ResizeEdge)>>,
 
     /// Whether this window is in windowed (fake) fullscreen.
     ///
@@ -236,30 +227,6 @@ impl MappedId {
     }
 }
 
-/// Interactive resize state.
-#[derive(Debug)]
-enum InteractiveResize {
-    /// The resize is ongoing.
-    Ongoing(InteractiveResizeData),
-    /// The resize has stopped and we're waiting to send the last configure.
-    WaitingForLastConfigure(InteractiveResizeData),
-    /// We had sent the last resize configure and are waiting for the corresponding commit.
-    WaitingForLastCommit {
-        data: InteractiveResizeData,
-        serial: Serial,
-    },
-}
-
-impl InteractiveResize {
-    fn data(&self) -> InteractiveResizeData {
-        match self {
-            InteractiveResize::Ongoing(data) => *data,
-            InteractiveResize::WaitingForLastConfigure(data) => *data,
-            InteractiveResize::WaitingForLastCommit { data, .. } => *data,
-        }
-    }
-}
-
 /// Request-size-once logic state.
 #[derive(Debug, Clone, Copy)]
 enum RequestSizeOnce {
@@ -299,8 +266,6 @@ impl Mapped {
             request_size_once: None,
             transaction_for_next_configure: None,
             pending_transactions: Vec::new(),
-            interactive_resize: None,
-            last_interactive_resize_start: Cell::new(None),
             is_windowed_fullscreen: false,
             is_pending_windowed_fullscreen: false,
             uncommitted_windowed_fullscreen: Vec::new(),
@@ -489,10 +454,6 @@ impl Mapped {
         }
 
         rv
-    }
-
-    pub fn last_interactive_resize_start(&self) -> &Cell<Option<(Duration, ResizeEdge)>> {
-        &self.last_interactive_resize_start
     }
 
     pub fn render_for_screen_cast<R: NiriRenderer>(
@@ -1120,13 +1081,6 @@ impl LayoutElement for Mapped {
                 self.pending_transactions.push((serial, transaction));
             }
 
-            self.interactive_resize = match self.interactive_resize.take() {
-                Some(InteractiveResize::WaitingForLastConfigure(data)) => {
-                    Some(InteractiveResize::WaitingForLastCommit { data, serial })
-                }
-                x => x,
-            };
-
             if let Some(RequestSizeOnce::WaitingForConfigure) = self.request_size_once {
                 self.request_size_once = Some(RequestSizeOnce::WaitingForCommit(serial));
             }
@@ -1154,13 +1108,6 @@ impl LayoutElement for Mapped {
                 self.uncommitted_maximized
                     .push((serial, self.is_pending_maximized));
             }
-        } else {
-            self.interactive_resize = match self.interactive_resize.take() {
-                // We probably started and stopped resizing in the same loop cycle without anything
-                // changing.
-                Some(InteractiveResize::WaitingForLastConfigure { .. }) => None,
-                x => x,
-            };
         }
 
         self.animate_next_configure = false;
@@ -1362,45 +1309,7 @@ impl LayoutElement for Mapped {
         self.animation_snapshot.take()
     }
 
-    fn set_interactive_resize(&mut self, data: Option<InteractiveResizeData>) {
-        self.toplevel().with_pending_state(|state| {
-            if data.is_some() {
-                state.states.set(xdg_toplevel::State::Resizing);
-            } else {
-                state.states.unset(xdg_toplevel::State::Resizing);
-            }
-        });
-
-        if let Some(data) = data {
-            self.interactive_resize = Some(InteractiveResize::Ongoing(data));
-        } else {
-            self.interactive_resize = match self.interactive_resize.take() {
-                Some(InteractiveResize::Ongoing(data)) => {
-                    Some(InteractiveResize::WaitingForLastConfigure(data))
-                }
-                x => x,
-            }
-        }
-    }
-
-    fn cancel_interactive_resize(&mut self) {
-        self.set_interactive_resize(None);
-        self.interactive_resize = None;
-    }
-
-    fn interactive_resize_data(&self) -> Option<InteractiveResizeData> {
-        Some(self.interactive_resize.as_ref()?.data())
-    }
-
     fn on_commit(&mut self, commit_serial: Serial) {
-        if let Some(InteractiveResize::WaitingForLastCommit { serial, .. }) =
-            &self.interactive_resize
-        {
-            if commit_serial.is_no_older_than(serial) {
-                self.interactive_resize = None;
-            }
-        }
-
         if let Some(RequestSizeOnce::WaitingForCommit(serial)) = &self.request_size_once {
             if commit_serial.is_no_older_than(serial) {
                 self.request_size_once = Some(RequestSizeOnce::UseWindowSize);

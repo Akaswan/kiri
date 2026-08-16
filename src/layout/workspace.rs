@@ -24,7 +24,7 @@ use super::scrolling::{
 use super::shadow::Shadow;
 use super::tile::{Tile, TileRenderSnapshot};
 use super::{
-    ActivateWindow, HitType, InsertPosition, InteractiveResizeData, LayoutElement, Options,
+    ActivateWindow, HitType, InsertPosition, LayoutElement, Options,
     RemovedTile, SizeFrac,
 };
 use crate::animation::Clock;
@@ -148,13 +148,6 @@ niri_render_elements! {
         Scrolling = ScrollingSpaceRenderElement<R>,
         Floating = FloatingSpaceRenderElement<R>,
     }
-}
-
-#[derive(Debug)]
-pub(super) struct InteractiveResize<W: LayoutElement> {
-    pub window: W::Id,
-    pub original_window_size: Size<f64, Logical>,
-    pub data: InteractiveResizeData,
 }
 
 /// Resolved width or height in logical pixels.
@@ -1931,39 +1924,6 @@ impl<W: LayoutElement> Workspace<W> {
 
     pub fn dnd_scroll_gesture_end(&mut self) {
         self.scrolling.dnd_scroll_gesture_end();
-    }
-
-    pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
-        if self.floating.has_window(&window) {
-            self.floating.interactive_resize_begin(window, edges)
-        } else {
-            self.scrolling.interactive_resize_begin(window, edges)
-        }
-    }
-
-    pub fn interactive_resize_update(
-        &mut self,
-        window: &W::Id,
-        delta: Point<f64, Logical>,
-    ) -> bool {
-        if self.floating.has_window(window) {
-            self.floating.interactive_resize_update(window, delta)
-        } else {
-            self.scrolling.interactive_resize_update(window, delta)
-        }
-    }
-
-    pub fn interactive_resize_end(&mut self, window: Option<&W::Id>) {
-        if let Some(window) = window {
-            if self.floating.has_window(window) {
-                self.floating.interactive_resize_end(Some(window));
-            } else {
-                self.scrolling.interactive_resize_end(Some(window));
-            }
-        } else {
-            self.floating.interactive_resize_end(None);
-            self.scrolling.interactive_resize_end(None);
-        }
     }
 
     pub fn floating_is_active(&self) -> bool {

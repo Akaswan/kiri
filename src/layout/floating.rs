@@ -11,9 +11,9 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Serial, Size};
 use super::closing_window::{ClosingWindow, ClosingWindowRenderElement};
 use super::scrolling::ColumnWidth;
 use super::tile::{Tile, TileRenderElement, TileRenderSnapshot};
-use super::workspace::{InteractiveResize, ResolvedSize};
+use super::workspace::ResolvedSize;
 use super::{
-    ConfigureIntent, InteractiveResizeData, LayoutElement, Options, RemovedTile, SizeFrac,
+    ConfigureIntent, LayoutElement, Options, RemovedTile, SizeFrac,
 };
 use crate::animation::{Animation, Clock};
 use crate::layout::RenderLayer;
@@ -24,7 +24,7 @@ use crate::render_helpers::RenderCtx;
 use crate::utils::transaction::TransactionBlocker;
 use crate::utils::{
     center_preferring_top_left_in_area, clamp_preferring_top_left_in_area, ensure_min_max_size,
-    ensure_min_max_size_maybe_zero, ResizeEdge,
+    ensure_min_max_size_maybe_zero,
 };
 use crate::window::ResolvedWindowRules;
 
@@ -47,9 +47,6 @@ pub struct FloatingSpace<W: LayoutElement> {
     ///
     /// This is always set to `Some()` when `tiles` isn't empty.
     active_window_id: Option<W::Id>,
-
-    /// Ongoing interactive resize.
-    interactive_resize: Option<InteractiveResize<W>>,
 
     /// Windows in the closing animation.
     closing_windows: Vec<ClosingWindow>,
@@ -212,7 +209,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
             tiles: Vec::new(),
             data: Vec::new(),
             active_window_id: None,
-            interactive_resize: None,
             closing_windows: Vec::new(),
             view_size,
             working_area,
@@ -528,13 +524,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
             self.active_window_id = Some(self.tiles[0].window().id().clone());
         }
 
-        // Stop interactive resize.
-        if let Some(resize) = &self.interactive_resize {
-            if tile.window().id() == &resize.window {
-                self.interactive_resize = None;
-            }
-        }
-
         // Store the floating size if we have one.
         if let Some(size) = tile.window().expected_size() {
             tile.floating_window_size = Some(size);
@@ -685,8 +674,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
         self.set_window_width(Some(&id), SizeChange::from(preset), true);
 
         self.tiles[idx].floating_preset_width_idx = Some(preset_idx);
-
-        self.interactive_resize_end(Some(&id));
     }
 
     pub fn start_open_animation(&mut self, id: &W::Id) -> bool {
@@ -747,8 +734,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
         let tile = &mut self.tiles[idx];
         tile.floating_preset_height_idx = Some(preset_idx);
-
-        self.interactive_resize_end(Some(&id));
     }
 
     pub fn set_window_width(&mut self, id: Option<&W::Id>, change: SizeChange, animate: bool) {
@@ -931,8 +916,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
         } else {
             self.data[idx].set_logical_pos(new_pos);
         }
-
-        self.interactive_resize_end(None);
     }
 
     fn move_by(&mut self, amount: Point<f64, Logical>) {
@@ -1038,29 +1021,13 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let tile = &mut self.tiles[tile_idx];
         let data = &mut self.data[tile_idx];
 
-        let resize = tile.window_mut().interactive_resize_data();
-
         // Do this before calling update_window() so it can get up-to-date info.
         if let Some(serial) = serial {
             tile.window_mut().on_commit(serial);
         }
 
-        let prev_size = data.size;
-
         tile.update_window();
         data.update(tile);
-
-        // When resizing by top/left edge, update the position accordingly.
-        if let Some(resize) = resize {
-            let mut offset = Point::from((0., 0.));
-            if resize.edges.contains(ResizeEdge::LEFT) {
-                offset.x += prev_size.w - data.size.w;
-            }
-            if resize.edges.contains(ResizeEdge::TOP) {
-                offset.y += prev_size.h - data.size.h;
-            }
-            data.set_logical_pos(data.logical_pos + offset);
-        }
 
         true
     }
@@ -1103,82 +1070,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
         }
     }
 
-    pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
-        if self.interactive_resize.is_some() {
-            return false;
-        }
-
-        let tile = self
-            .tiles
-            .iter_mut()
-            .find(|tile| tile.window().id() == &window)
-            .unwrap();
-
-        let original_window_size = tile.window_size();
-
-        let resize = InteractiveResize {
-            window,
-            original_window_size,
-            data: InteractiveResizeData { edges },
-        };
-        self.interactive_resize = Some(resize);
-
-        true
-    }
-
-    pub fn interactive_resize_update(
-        &mut self,
-        window: &W::Id,
-        delta: Point<f64, Logical>,
-    ) -> bool {
-        let Some(resize) = &self.interactive_resize else {
-            return false;
-        };
-
-        if window != &resize.window {
-            return false;
-        }
-
-        let original_window_size = resize.original_window_size;
-        let edges = resize.data.edges;
-
-        if edges.intersects(ResizeEdge::LEFT_RIGHT) {
-            let mut dx = delta.x;
-            if edges.contains(ResizeEdge::LEFT) {
-                dx = -dx;
-            };
-
-            let window_width = (original_window_size.w + dx).round() as i32;
-            self.set_window_width(Some(window), SizeChange::SetFixed(window_width), false);
-        }
-
-        if edges.intersects(ResizeEdge::TOP_BOTTOM) {
-            let mut dy = delta.y;
-            if edges.contains(ResizeEdge::TOP) {
-                dy = -dy;
-            };
-
-            let window_height = (original_window_size.h + dy).round() as i32;
-            self.set_window_height(Some(window), SizeChange::SetFixed(window_height), false);
-        }
-
-        true
-    }
-
-    pub fn interactive_resize_end(&mut self, window: Option<&W::Id>) {
-        let Some(resize) = &self.interactive_resize else {
-            return;
-        };
-
-        if let Some(window) = window {
-            if window != &resize.window {
-                return;
-            }
-        }
-
-        self.interactive_resize = None;
-    }
-
     pub fn refresh(&mut self, is_active: bool, is_focused: bool) {
         let active = self.active_window_id.clone();
         for tile in &mut self.tiles {
@@ -1192,13 +1083,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
                 is_active &= is_focused;
             }
             win.set_activated(is_active);
-
-            let resize_data = self
-                .interactive_resize
-                .as_ref()
-                .filter(|resize| &resize.window == win.id())
-                .map(|resize| resize.data);
-            win.set_interactive_resize(resize_data);
 
             let border_config = self.options.layout.border.merged_with(&win.rules().border);
             let bounds = compute_toplevel_bounds(border_config, self.working_area.size);
@@ -1395,13 +1279,6 @@ impl<W: LayoutElement> FloatingSpace<W> {
             assert!(self.contains(id), "active window must be present in tiles");
         } else {
             assert!(self.tiles.is_empty());
-        }
-
-        if let Some(resize) = &self.interactive_resize {
-            assert!(
-                self.contains(&resize.window),
-                "interactive resize window must be present in tiles"
-            );
         }
     }
 }

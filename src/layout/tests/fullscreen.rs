@@ -279,28 +279,6 @@ fn move_unfocused_pending_unfullscreen_window_out_of_active_column() {
 }
 
 #[test]
-fn interactive_resize_on_pending_unfullscreen_column() {
-    let ops = [
-        Op::AddWindow {
-            params: TestWindowParams::new(2),
-        },
-        Op::FullscreenWindow(2),
-        Op::Communicate(2),
-        Op::SetFullscreenWindow {
-            window: 2,
-            is_fullscreen: false,
-        },
-        Op::InteractiveResizeBegin {
-            window: 2,
-            edges: ResizeEdge::RIGHT,
-        },
-        Op::Communicate(2),
-    ];
-
-    check_ops(ops);
-}
-
-#[test]
 fn interactive_move_unfullscreen_to_floating_stops_dnd_scroll() {
     let ops = [
         Op::AddOutput(3),

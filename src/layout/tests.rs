@@ -269,15 +269,7 @@ impl LayoutElement for TestWindow {
         self.0.animation_snapshot.take()
     }
 
-    fn set_interactive_resize(&mut self, _data: Option<InteractiveResizeData>) {}
-
-    fn cancel_interactive_resize(&mut self) {}
-
     fn on_commit(&mut self, _serial: Serial) {}
-
-    fn interactive_resize_data(&self) -> Option<InteractiveResizeData> {
-        None
-    }
 
     fn is_urgent(&self) -> bool {
         false
@@ -359,20 +351,6 @@ prop_compose! {
 
 fn arbitrary_view_offset_gesture_delta() -> impl Strategy<Value = f64> {
     prop_oneof![(-10f64..10f64), (-50000f64..50000f64),]
-}
-
-fn arbitrary_resize_edge() -> impl Strategy<Value = ResizeEdge> {
-    prop_oneof![
-        Just(ResizeEdge::RIGHT),
-        Just(ResizeEdge::BOTTOM),
-        Just(ResizeEdge::LEFT),
-        Just(ResizeEdge::TOP),
-        Just(ResizeEdge::BOTTOM_RIGHT),
-        Just(ResizeEdge::BOTTOM_LEFT),
-        Just(ResizeEdge::TOP_RIGHT),
-        Just(ResizeEdge::TOP_LEFT),
-        Just(ResizeEdge::empty()),
-    ]
 }
 
 fn arbitrary_scale() -> impl Strategy<Value = f64> {
@@ -730,24 +708,6 @@ enum Op {
         py: f64,
     },
     DndEnd,
-    InteractiveResizeBegin {
-        #[proptest(strategy = "1..=5usize")]
-        window: usize,
-        #[proptest(strategy = "arbitrary_resize_edge()")]
-        edges: ResizeEdge,
-    },
-    InteractiveResizeUpdate {
-        #[proptest(strategy = "1..=5usize")]
-        window: usize,
-        #[proptest(strategy = "-20000f64..20000f64")]
-        dx: f64,
-        #[proptest(strategy = "-20000f64..20000f64")]
-        dy: f64,
-    },
-    InteractiveResizeEnd {
-        #[proptest(strategy = "1..=5usize")]
-        window: usize,
-    },
     ToggleOverview,
     UpdateConfig {
         #[proptest(strategy = "arbitrary_layout_part().prop_map(Box::new)")]
@@ -1604,15 +1564,6 @@ impl Op {
             }
             Op::DndEnd => {
                 layout.dnd_end();
-            }
-            Op::InteractiveResizeBegin { window, edges } => {
-                layout.interactive_resize_begin(window, edges);
-            }
-            Op::InteractiveResizeUpdate { window, dx, dy } => {
-                layout.interactive_resize_update(&window, Point::from((dx, dy)));
-            }
-            Op::InteractiveResizeEnd { window } => {
-                layout.interactive_resize_end(&window);
             }
             Op::ToggleOverview => {
                 layout.toggle_overview();
@@ -3059,27 +3010,6 @@ fn set_height_fixed_negative() {
         Op::SetWindowHeight {
             id: None,
             change: SizeChange::SetFixed(-100),
-        },
-    ];
-    check_ops(ops);
-}
-
-#[test]
-fn interactive_resize_to_negative() {
-    let ops = [
-        Op::AddOutput(3),
-        Op::AddWindow {
-            params: TestWindowParams::new(3),
-        },
-        Op::ToggleWindowFloating { id: Some(3) },
-        Op::InteractiveResizeBegin {
-            window: 3,
-            edges: ResizeEdge::BOTTOM_RIGHT,
-        },
-        Op::InteractiveResizeUpdate {
-            window: 3,
-            dx: -10000.,
-            dy: -10000.,
         },
     ];
     check_ops(ops);

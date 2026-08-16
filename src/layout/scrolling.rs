@@ -14,8 +14,8 @@ use super::closing_window::{ClosingWindow, ClosingWindowRenderElement};
 use super::monitor::InsertPosition;
 use super::tab_indicator::{TabIndicator, TabIndicatorRenderElement, TabInfo};
 use super::tile::{Tile, TileRenderElement, TileRenderSnapshot};
-use super::workspace::{InteractiveResize, ResolvedSize};
-use super::{ConfigureIntent, HitType, InteractiveResizeData, LayoutElement, Options, RemovedTile};
+use super::workspace::ResolvedSize;
+use super::{ConfigureIntent, HitType, LayoutElement, Options, RemovedTile};
 use crate::animation::{Animation, Clock};
 use crate::input::swipe_tracker::SwipeTracker;
 use crate::layout::{RenderLayer, SizingMode};
@@ -25,7 +25,6 @@ use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::RenderCtx;
 use crate::utils::id::IdCounter;
 use crate::utils::transaction::{Transaction, TransactionBlocker};
-use crate::utils::ResizeEdge;
 use crate::window::ResolvedWindowRules;
 
 /// Amount of touchpad movement to scroll the view for the width of one working area.
@@ -42,9 +41,6 @@ pub struct ScrollingSpace<W: LayoutElement> {
 
     /// Index of the currently active column, if any.
     active_column_idx: usize,
-
-    /// Ongoing interactive resize.
-    interactive_resize: Option<InteractiveResize<W>>,
 
     /// Offset of the view computed from the active column.
     ///
@@ -253,8 +249,6 @@ struct TileData {
     /// Cached actual size of the tile.
     size: Size<f64, Logical>,
 
-    /// Cached whether the tile is being interactively resized by its left edge.
-    interactively_resizing_by_left_edge: bool,
 }
 
 /// Width of a column.
@@ -326,7 +320,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             columns: Vec::new(),
             data: Vec::new(),
             active_column_idx: 0,
-            interactive_resize: None,
             view_offset: ViewOffset::Static(0.),
             activate_prev_column_on_removal: None,
             view_offset_to_restore: None,
@@ -829,7 +822,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             // A different column was activated; reset the flag.
             self.activate_prev_column_on_removal = None;
             self.view_offset_to_restore = None;
-            self.interactive_resize = None;
         }
     }
 
@@ -1126,13 +1118,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             }
         }
 
-        // Stop interactive resize.
-        if let Some(resize) = &self.interactive_resize {
-            if tile.window().id() == &resize.window {
-                self.interactive_resize = None;
-            }
-        }
-
         let tile = RemovedTile {
             tile,
             width: column.width,
@@ -1210,17 +1195,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let column = self.columns.remove(column_idx);
         self.data.remove(column_idx);
 
-        // Stop interactive resize.
-        if let Some(resize) = &self.interactive_resize {
-            if column
-                .tiles
-                .iter()
-                .any(|tile| tile.window().id() == &resize.window)
-            {
-                self.interactive_resize = None;
-            }
-        }
-
         if column_idx + 1 == self.active_column_idx {
             // The previous column, that we were going to activate upon removal of the active
             // column, has just been itself removed.
@@ -1291,8 +1265,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             .enumerate()
             .find(|(_, tile)| tile.window().id() == window)
             .unwrap();
-
-        let resize = tile.window_mut().interactive_resize_data();
 
         // Do this before calling update_window() so it can get up-to-date info.
         if let Some(serial) = serial {
@@ -1366,32 +1338,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         if col_idx == self.active_column_idx {
-            // If offset == 0, then don't mess with the view or the gesture. Some clients (Firefox,
-            // Chromium, Electron) currently don't commit after the ack of a configure that drops
-            // the Resizing state, which can trigger this code path for a while.
-            let resize = if offset != 0. { resize } else { None };
-            if let Some(resize) = resize {
-                // Don't bother with the gesture.
-                self.view_offset.cancel_gesture();
-
-                // If this is an interactive resize commit of an active window, then we need to
-                // either preserve the view offset or adjust it accordingly.
-                let centered = self.is_centering_focused_column();
-
-                let width = self.data[col_idx].width;
-                let offset = if centered {
-                    // FIXME: when view_offset becomes fractional, this can be made additive too.
-                    let new_offset =
-                        -(self.working_area.size.w - width) / 2. - self.working_area.loc.x;
-                    new_offset - self.view_offset.target()
-                } else if resize.edges.contains(ResizeEdge::LEFT) {
-                    -offset
-                } else {
-                    0.
-                };
-
-                self.view_offset.offset(offset);
-            }
 
             // When the active column goes fullscreen, store the view offset to restore later.
             let is_normal = self.columns[col_idx].sizing_mode().is_normal();
@@ -1414,9 +1360,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 None
             };
 
-            // We might need to move the view to ensure the resized window is still visible. But
-            // only do it when the view isn't frozen by an interactive resize or a view gesture.
-            if self.interactive_resize.is_none() && !self.view_offset.is_gesture() {
+            // We might need to move the view to ensure the resized window is still visible.
+            // But only do it when the view isn't frozen by a view gesture.
+            if !self.view_offset.is_gesture() {
                 // Synchronize the horizontal view movement with the resize so that it looks nice.
                 // This is especially important for always-centered view.
                 let config = if ongoing_resize_anim {
@@ -1715,9 +1661,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let current_col_x = self.column_x(self.active_column_idx);
         let next_col_x = self.column_x(self.active_column_idx + 1);
 
-        let mut column = self.columns.remove(self.active_column_idx);
+        let column = self.columns.remove(self.active_column_idx);
         let data = self.data.remove(self.active_column_idx);
-        cancel_resize_for_column(&mut self.interactive_resize, &mut column);
         self.columns.insert(new_idx, column);
         self.data.insert(new_idx, data);
 
@@ -2210,7 +2155,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return;
         }
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
         col.set_column_display(display);
 
         // With place_within_column, the tab indicator changes the column size immediately.
@@ -2236,8 +2180,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             self.options.animations.horizontal_view_movement.0,
         );
 
-        let col = &mut self.columns[self.active_column_idx];
-        cancel_resize_for_column(&mut self.interactive_resize, col);
     }
 
     pub fn center_window(&mut self, window: Option<&W::Id>) {
@@ -2308,9 +2250,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             // The active column wasn't fully on screen, so we can't meaningfully do anything.
             return;
         }
-
-        let col = &mut self.columns[self.active_column_idx];
-        cancel_resize_for_column(&mut self.interactive_resize, col);
 
         let free_space = working_w - width_taken + gap;
         let new_view_x = leftmost_col_x.unwrap() - free_space / 2. - working_x;
@@ -2635,7 +2574,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let col = &mut self.columns[self.active_column_idx];
         col.toggle_width(None, forwards);
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
     }
 
     pub fn toggle_full_width(&mut self) {
@@ -2646,7 +2584,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let col = &mut self.columns[self.active_column_idx];
         col.toggle_full_width();
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
     }
 
     pub fn set_window_width(&mut self, window: Option<&W::Id>, change: SizeChange) {
@@ -2670,7 +2607,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         col.set_column_width(change, tile_idx, true);
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
     }
 
     pub fn set_window_height(&mut self, window: Option<&W::Id>, change: SizeChange) {
@@ -2694,7 +2630,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         col.set_window_height(change, tile_idx, true);
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
     }
 
     pub fn reset_window_height(&mut self, window: Option<&W::Id>) {
@@ -2718,7 +2653,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         col.reset_window_height(tile_idx);
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
     }
 
     pub fn toggle_window_width(&mut self, window: Option<&W::Id>, forwards: bool) {
@@ -2742,7 +2676,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         col.toggle_width(tile_idx, forwards);
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
     }
 
     pub fn toggle_window_height(&mut self, window: Option<&W::Id>, forwards: bool) {
@@ -2766,7 +2699,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         col.toggle_window_height(tile_idx, forwards);
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
     }
 
     pub fn expand_column_to_available_width(&mut self) {
@@ -2787,7 +2719,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             // after resizing. But I'm not sure it's that useful? So let's do the simple thing.
             let col = &mut self.columns[self.active_column_idx];
             col.toggle_full_width();
-            cancel_resize_for_column(&mut self.interactive_resize, col);
             return;
         }
 
@@ -2843,7 +2774,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return;
         }
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
 
         if !counted_non_active_column {
             // Only the active column was fully on-screen (maybe it's the only column), so we're
@@ -2880,7 +2810,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let mut col = &mut self.columns[col_idx];
         let is_tabbed = col.display_mode == ColumnDisplay::Tabbed;
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
 
         if is_fullscreen && (col.tiles.len() > 1 && !is_tabbed) {
             // This wasn't the only window in its column; extract it into a separate column.
@@ -2911,7 +2840,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let mut col = &mut self.columns[col_idx];
         let is_tabbed = col.display_mode == ColumnDisplay::Tabbed;
 
-        cancel_resize_for_column(&mut self.interactive_resize, col);
 
         if maximize && (col.tiles.len() > 1 && !is_tabbed) {
             // This wasn't the only window in its column; extract it into a separate column.
@@ -3056,10 +2984,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return;
         }
 
-        if self.interactive_resize.is_some() {
-            return;
-        }
-
         let gesture = ViewGesture {
             current_view_offset: self.view_offset.current(),
             animation: None,
@@ -3094,8 +3018,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             dnd_nonzero_start_time: None,
         };
         self.view_offset = ViewOffset::Gesture(gesture);
-
-        self.interactive_resize = None;
     }
 
     pub fn view_offset_gesture_update(
@@ -3556,130 +3478,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         self.view_offset_gesture_end(None);
     }
 
-    pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
-        if self.interactive_resize.is_some() {
-            return false;
-        }
-
-        let col = self
-            .columns
-            .iter_mut()
-            .find(|col| col.contains(&window))
-            .unwrap();
-
-        if !col.pending_sizing_mode().is_normal() {
-            return false;
-        }
-
-        let tile = col
-            .tiles
-            .iter_mut()
-            .find(|tile| tile.window().id() == &window)
-            .unwrap();
-
-        let original_window_size = tile.window_size();
-
-        let resize = InteractiveResize {
-            window,
-            original_window_size,
-            data: InteractiveResizeData { edges },
-        };
-        self.interactive_resize = Some(resize);
-
-        self.view_offset.stop_anim_and_gesture();
-
-        true
-    }
-
-    pub fn interactive_resize_update(
-        &mut self,
-        window: &W::Id,
-        delta: Point<f64, Logical>,
-    ) -> bool {
-        let Some(resize) = &self.interactive_resize else {
-            return false;
-        };
-
-        if window != &resize.window {
-            return false;
-        }
-
-        let is_centering = self.is_centering_focused_column();
-
-        let col = self
-            .columns
-            .iter_mut()
-            .find(|col| col.contains(window))
-            .unwrap();
-
-        let tile_idx = col
-            .tiles
-            .iter()
-            .position(|tile| tile.window().id() == window)
-            .unwrap();
-
-        if resize.data.edges.intersects(ResizeEdge::LEFT_RIGHT) {
-            let mut dx = delta.x;
-            if resize.data.edges.contains(ResizeEdge::LEFT) {
-                dx = -dx;
-            };
-
-            if is_centering {
-                dx *= 2.;
-            }
-
-            let window_width = (resize.original_window_size.w + dx).round() as i32;
-            col.set_column_width(SizeChange::SetFixed(window_width), Some(tile_idx), false);
-        }
-
-        if resize.data.edges.intersects(ResizeEdge::TOP_BOTTOM) {
-            // Prevent the simplest case of weird resizing (top edge when this is the topmost
-            // window).
-            if !(resize.data.edges.contains(ResizeEdge::TOP) && tile_idx == 0) {
-                let mut dy = delta.y;
-                if resize.data.edges.contains(ResizeEdge::TOP) {
-                    dy = -dy;
-                };
-
-                // FIXME: some smarter height distribution would be nice here so that vertical
-                // resizes work as expected in more cases.
-
-                let window_height = (resize.original_window_size.h + dy).round() as i32;
-                col.set_window_height(SizeChange::SetFixed(window_height), Some(tile_idx), false);
-            }
-        }
-
-        true
-    }
-
-    pub fn interactive_resize_end(&mut self, window: Option<&W::Id>) {
-        let Some(resize) = &self.interactive_resize else {
-            return;
-        };
-
-        if let Some(window) = window {
-            if window != &resize.window {
-                return;
-            }
-
-            // Animate the active window into view right away.
-            if self.columns[self.active_column_idx].contains(window) {
-                self.animate_view_offset_to_column(None, self.active_column_idx, None);
-            }
-        }
-
-        self.interactive_resize = None;
-    }
-
     pub fn refresh(&mut self, is_active: bool, is_focused: bool) {
         for (col_idx, col) in self.columns.iter_mut().enumerate() {
-            let mut col_resize_data = None;
-            if let Some(resize) = &self.interactive_resize {
-                if col.contains(&resize.window) {
-                    col_resize_data = Some(resize.data);
-                }
-            }
-
             let is_tabbed = col.display_mode == ColumnDisplay::Tabbed;
             let extra_size = col.extra_size();
 
@@ -3725,8 +3525,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                     active &= active_in_column || is_tabbed;
                 }
                 win.set_activated(active);
-
-                win.set_interactive_resize(col_resize_data);
 
                 let border_config = self.options.layout.border.merged_with(&win.rules().border);
                 let bounds = compute_toplevel_bounds(
@@ -3821,16 +3619,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 );
             }
         }
-
-        if let Some(resize) = &self.interactive_resize {
-            assert!(
-                self.columns
-                    .iter()
-                    .flat_map(|col| &col.tiles)
-                    .any(|tile| tile.window().id() == &resize.window),
-                "interactive resize window must be present in the layout"
-            );
-        }
     }
 }
 
@@ -3901,15 +3689,6 @@ impl ViewOffset {
         }
     }
 
-    pub fn cancel_gesture(&mut self) {
-        if let ViewOffset::Gesture(gesture) = self {
-            *self = ViewOffset::Static(gesture.current_view_offset);
-        }
-    }
-
-    pub fn stop_anim_and_gesture(&mut self) {
-        *self = ViewOffset::Static(self.current());
-    }
 }
 
 impl ViewGesture {
@@ -3936,7 +3715,6 @@ impl TileData {
         let mut rv = Self {
             height,
             size: Size::default(),
-            interactively_resizing_by_left_edge: false,
         };
         rv.update(tile);
         rv
@@ -3944,10 +3722,6 @@ impl TileData {
 
     pub fn update<W: LayoutElement>(&mut self, tile: &Tile<W>) {
         self.size = tile.tile_size();
-        self.interactively_resizing_by_left_edge = tile
-            .window()
-            .interactive_resize_data()
-            .is_some_and(|data| data.edges.contains(ResizeEdge::LEFT));
     }
 }
 
@@ -5348,7 +5122,6 @@ impl<W: LayoutElement> Column<W> {
         let dummy = TileData {
             height: WindowHeight::auto_1(),
             size: Size::default(),
-            interactively_resizing_by_left_edge: false,
         };
         let data = data.chain(iter::once(dummy));
 
@@ -5357,8 +5130,6 @@ impl<W: LayoutElement> Column<W> {
 
             if center {
                 pos.x += (tiles_width - data.size.w) / 2.;
-            } else if data.interactively_resizing_by_left_edge {
-                pos.x += tiles_width - data.size.w;
             }
 
             if !tabbed {
@@ -5665,21 +5436,6 @@ fn compute_toplevel_bounds(
         f64::max(working_area_size.h - gaps * 2. - extra_size.h - border, 1.),
     ))
     .to_i32_floor()
-}
-
-fn cancel_resize_for_column<W: LayoutElement>(
-    interactive_resize: &mut Option<InteractiveResize<W>>,
-    column: &mut Column<W>,
-) {
-    if let Some(resize) = interactive_resize {
-        if column.contains(&resize.window) {
-            *interactive_resize = None;
-        }
-    }
-
-    for tile in &mut column.tiles {
-        tile.window_mut().cancel_interactive_resize();
-    }
 }
 
 fn resolve_preset_size(
