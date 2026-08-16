@@ -139,16 +139,8 @@ fn one_window_in_column_becomes_weight_1_after_fullscreen() {
             params: TestWindowParams::new(2),
         },
         Op::ConsumeOrExpelWindowLeft { id: None },
-        Op::SetWindowHeight {
-            id: None,
-            change: SizeChange::SetFixed(100),
-        },
         Op::Communicate(2),
         Op::FocusWindowUp,
-        Op::SetWindowHeight {
-            id: None,
-            change: SizeChange::SetFixed(200),
-        },
         Op::Communicate(1),
         Op::CloseWindow(0),
         Op::FullscreenWindow(1),

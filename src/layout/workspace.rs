@@ -1204,25 +1204,6 @@ impl<W: LayoutElement> Workspace<W> {
         }
     }
 
-    pub fn set_window_height(&mut self, window: Option<&W::Id>, change: SizeChange) {
-        if window.map_or(self.floating_is_active.get(), |id| {
-            self.floating.has_window(id)
-        }) {
-            self.floating.set_window_height(window, change, true);
-        } else {
-            self.scrolling.set_window_height(window, change);
-        }
-    }
-
-    pub fn reset_window_height(&mut self, window: Option<&W::Id>) {
-        if window.map_or(self.floating_is_active.get(), |id| {
-            self.floating.has_window(id)
-        }) {
-            return;
-        }
-        self.scrolling.reset_window_height(window);
-    }
-
     pub fn toggle_window_width(&mut self, window: Option<&W::Id>, forwards: bool) {
         if window.map_or(self.floating_is_active.get(), |id| {
             self.floating.has_window(id)
@@ -1230,16 +1211,6 @@ impl<W: LayoutElement> Workspace<W> {
             self.floating.toggle_window_width(window, forwards);
         } else {
             self.scrolling.toggle_window_width(window, forwards);
-        }
-    }
-
-    pub fn toggle_window_height(&mut self, window: Option<&W::Id>, forwards: bool) {
-        if window.map_or(self.floating_is_active.get(), |id| {
-            self.floating.has_window(id)
-        }) {
-            self.floating.toggle_window_height(window, forwards);
-        } else {
-            self.scrolling.toggle_window_height(window, forwards);
         }
     }
 

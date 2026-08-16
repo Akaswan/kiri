@@ -298,14 +298,6 @@ pub enum Action {
         change: SizeChange,
     },
     SetWindowHeight(#[knuffel(argument, str)] SizeChange),
-    #[knuffel(skip)]
-    SetWindowHeightById {
-        id: u64,
-        change: SizeChange,
-    },
-    ResetWindowHeight,
-    #[knuffel(skip)]
-    ResetWindowHeightById(u64),
     SwitchPresetColumnWidth,
     SwitchPresetColumnWidthBack,
     SwitchPresetWindowWidth,
@@ -314,12 +306,6 @@ pub enum Action {
     SwitchPresetWindowWidthById(u64),
     #[knuffel(skip)]
     SwitchPresetWindowWidthBackById(u64),
-    SwitchPresetWindowHeight,
-    SwitchPresetWindowHeightBack,
-    #[knuffel(skip)]
-    SwitchPresetWindowHeightById(u64),
-    #[knuffel(skip)]
-    SwitchPresetWindowHeightBackById(u64),
     MaximizeColumn,
     MaximizeWindowToEdges,
     #[knuffel(skip)]
@@ -591,13 +577,7 @@ impl From<niri_ipc::Action> for Action {
                 id: Some(id),
                 change,
             } => Self::SetWindowWidthById { id, change },
-            niri_ipc::Action::SetWindowHeight { id: None, change } => Self::SetWindowHeight(change),
-            niri_ipc::Action::SetWindowHeight {
-                id: Some(id),
-                change,
-            } => Self::SetWindowHeightById { id, change },
-            niri_ipc::Action::ResetWindowHeight { id: None } => Self::ResetWindowHeight,
-            niri_ipc::Action::ResetWindowHeight { id: Some(id) } => Self::ResetWindowHeightById(id),
+            niri_ipc::Action::SetWindowHeight { change } => Self::SetWindowHeight(change),
             niri_ipc::Action::SwitchPresetColumnWidth {} => Self::SwitchPresetColumnWidth,
             niri_ipc::Action::SwitchPresetColumnWidthBack {} => Self::SwitchPresetColumnWidthBack,
             niri_ipc::Action::SwitchPresetWindowWidth { id: None } => Self::SwitchPresetWindowWidth,
@@ -609,18 +589,6 @@ impl From<niri_ipc::Action> for Action {
             }
             niri_ipc::Action::SwitchPresetWindowWidthBack { id: Some(id) } => {
                 Self::SwitchPresetWindowWidthBackById(id)
-            }
-            niri_ipc::Action::SwitchPresetWindowHeight { id: None } => {
-                Self::SwitchPresetWindowHeight
-            }
-            niri_ipc::Action::SwitchPresetWindowHeightBack { id: None } => {
-                Self::SwitchPresetWindowHeightBack
-            }
-            niri_ipc::Action::SwitchPresetWindowHeight { id: Some(id) } => {
-                Self::SwitchPresetWindowHeightById(id)
-            }
-            niri_ipc::Action::SwitchPresetWindowHeightBack { id: Some(id) } => {
-                Self::SwitchPresetWindowHeightBackById(id)
             }
             niri_ipc::Action::MaximizeColumn {} => Self::MaximizeColumn,
             niri_ipc::Action::MaximizeWindowToEdges { id: None } => Self::MaximizeWindowToEdges,

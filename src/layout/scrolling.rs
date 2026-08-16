@@ -282,8 +282,6 @@ pub enum WindowHeight {
     Auto { weight: f64 },
     /// Fixed *window* height in logical pixels.
     Fixed(f64),
-    /// One of the preset heights (tile or window).
-    Preset(usize),
 }
 
 /// Horizontal direction for an operation.
@@ -2609,52 +2607,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
     }
 
-    pub fn set_window_height(&mut self, window: Option<&W::Id>, change: SizeChange) {
-        if self.columns.is_empty() {
-            return;
-        }
-
-        let (col, tile_idx) = if let Some(window) = window {
-            self.columns
-                .iter_mut()
-                .find_map(|col| {
-                    col.tiles
-                        .iter()
-                        .position(|tile| tile.window().id() == window)
-                        .map(|tile_idx| (col, Some(tile_idx)))
-                })
-                .unwrap()
-        } else {
-            (&mut self.columns[self.active_column_idx], None)
-        };
-
-        col.set_window_height(change, tile_idx, true);
-
-    }
-
-    pub fn reset_window_height(&mut self, window: Option<&W::Id>) {
-        if self.columns.is_empty() {
-            return;
-        }
-
-        let (col, tile_idx) = if let Some(window) = window {
-            self.columns
-                .iter_mut()
-                .find_map(|col| {
-                    col.tiles
-                        .iter()
-                        .position(|tile| tile.window().id() == window)
-                        .map(|tile_idx| (col, Some(tile_idx)))
-                })
-                .unwrap()
-        } else {
-            (&mut self.columns[self.active_column_idx], None)
-        };
-
-        col.reset_window_height(tile_idx);
-
-    }
-
     pub fn toggle_window_width(&mut self, window: Option<&W::Id>, forwards: bool) {
         if self.columns.is_empty() {
             return;
@@ -2675,29 +2627,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         };
 
         col.toggle_width(tile_idx, forwards);
-
-    }
-
-    pub fn toggle_window_height(&mut self, window: Option<&W::Id>, forwards: bool) {
-        if self.columns.is_empty() {
-            return;
-        }
-
-        let (col, tile_idx) = if let Some(window) = window {
-            self.columns
-                .iter_mut()
-                .find_map(|col| {
-                    col.tiles
-                        .iter()
-                        .position(|tile| tile.window().id() == window)
-                        .map(|tile_idx| (col, Some(tile_idx)))
-                })
-                .unwrap()
-        } else {
-            (&mut self.columns[self.active_column_idx], None)
-        };
-
-        col.toggle_window_height(tile_idx, forwards);
 
     }
 
@@ -3847,12 +3776,6 @@ impl<W: LayoutElement> Column<W> {
             self.preset_width_idx = None;
         }
 
-        // If preset heights changed, make our heights non-preset.
-        if self.options.layout.preset_window_heights != options.layout.preset_window_heights {
-            self.convert_heights_to_auto();
-            update_sizes = true;
-        }
-
         if self.options.layout.gaps != options.layout.gaps {
             update_sizes = true;
         }
@@ -4298,11 +4221,6 @@ impl<W: LayoutElement> Column<W> {
         resolve_preset_size(preset, &self.options, self.working_area.size.w, extra.w)
     }
 
-    fn resolve_preset_height(&self, preset: PresetSize) -> ResolvedSize {
-        let extra = self.extra_size();
-        resolve_preset_size(preset, &self.options, self.working_area.size.h, extra.h)
-    }
-
     fn resolve_column_width(&self, width: ColumnWidth) -> f64 {
         let working_size = self.working_area.size;
         let gaps = self.options.layout.gaps;
@@ -4435,21 +4353,6 @@ impl<W: LayoutElement> Column<W> {
 
                     WindowHeight::Fixed(tile.tile_height_for_window_height(window_height))
                 }
-                WindowHeight::Preset(idx) => {
-                    let preset = self.options.layout.preset_window_heights[idx];
-                    let window_height = match self.resolve_preset_height(preset) {
-                        ResolvedSize::Tile(h) => tile.window_height_for_tile_height(h),
-                        ResolvedSize::Window(h) => h,
-                    };
-
-                    let mut window_height = window_height.round().clamp(1., 100000.);
-                    if let Some(max) = max_non_auto_window_height {
-                        window_height = f64::min(window_height, max);
-                    }
-
-                    let tile_height = tile.tile_height_for_window_height(window_height);
-                    WindowHeight::Fixed(tile_height)
-                }
             })
             .collect::<Vec<_>>();
 
@@ -4537,7 +4440,6 @@ impl<W: LayoutElement> Column<W> {
                 let weight = match *h {
                     WindowHeight::Auto { weight } => weight,
                     WindowHeight::Fixed(_) => continue,
-                    WindowHeight::Preset(_) => unreachable!(),
                 };
                 let factor = weight / total_weight_2;
 
@@ -4576,7 +4478,6 @@ impl<W: LayoutElement> Column<W> {
                 let weight = match *h {
                     WindowHeight::Auto { weight } => weight,
                     WindowHeight::Fixed(_) => continue,
-                    WindowHeight::Preset(_) => unreachable!(),
                 };
                 let factor = weight / total_weight;
 
@@ -4814,177 +4715,6 @@ impl<W: LayoutElement> Column<W> {
         self.is_full_width = false;
         self.is_pending_maximized = false;
         self.update_tile_sizes(animate);
-    }
-
-    fn set_window_height(&mut self, change: SizeChange, tile_idx: Option<usize>, animate: bool) {
-        let tile_idx = tile_idx.unwrap_or(self.active_tile_idx);
-
-        // Start by converting all heights to automatic, since only one window in the column can be
-        // non-auto-height. If the current tile is already non-auto, however, we can skip that
-        // step. Which is not only for optimization, but also preserves automatic weights in case
-        // one window is resized in such a way that other windows hit their min size, and then
-        // back.
-        if matches!(self.data[tile_idx].height, WindowHeight::Auto { .. }) {
-            self.convert_heights_to_auto();
-        }
-
-        let current = self.data[tile_idx].height;
-        let tile = &self.tiles[tile_idx];
-        let current_window_px = match current {
-            WindowHeight::Auto { .. } | WindowHeight::Preset(_) => tile.window_size().h,
-            WindowHeight::Fixed(height) => height,
-        };
-        let current_tile_px = tile.tile_height_for_window_height(current_window_px);
-
-        let working_size = self.working_area.size.h;
-        let gaps = self.options.layout.gaps;
-        let extra_size = self.extra_size().h;
-        let full = working_size - gaps;
-        let current_prop = if full == 0. {
-            1.
-        } else {
-            (current_tile_px + gaps) / full
-        };
-
-        // FIXME: fix overflows then remove limits.
-        const MAX_PX: f64 = 100000.;
-
-        let mut window_height = match change {
-            SizeChange::SetFixed(fixed) => f64::from(fixed),
-            SizeChange::SetProportion(proportion) => {
-                let tile_height = (working_size - gaps) * (proportion / 100.) - gaps - extra_size;
-                tile.window_height_for_tile_height(tile_height)
-            }
-            SizeChange::AdjustFixed(delta) => current_window_px + f64::from(delta),
-            SizeChange::AdjustProportion(delta) => {
-                let proportion = current_prop + delta / 100.;
-                let tile_height = (working_size - gaps) * proportion - gaps - extra_size;
-                tile.window_height_for_tile_height(tile_height)
-            }
-        };
-
-        // Clamp the height according to other windows' min sizes, or simply to working area height.
-        let min_height_taken = if self.display_mode == ColumnDisplay::Tabbed {
-            0.
-        } else {
-            self.tiles
-                .iter()
-                .enumerate()
-                .filter(|(idx, _)| *idx != tile_idx)
-                .map(|(_, tile)| f64::max(1., tile.min_size_nonfullscreen().h) + gaps)
-                .sum::<f64>()
-        };
-        let height_left = working_size - extra_size - gaps - min_height_taken - gaps;
-        let height_left = f64::max(1., tile.window_height_for_tile_height(height_left));
-        window_height = f64::min(height_left, window_height);
-
-        // Clamp it against the window height constraints.
-        let win = &self.tiles[tile_idx].window();
-        let min_h = win.min_size().h;
-        let max_h = win.max_size().h;
-
-        if max_h > 0 {
-            window_height = f64::min(window_height, f64::from(max_h));
-        }
-        if min_h > 0 {
-            window_height = f64::max(window_height, f64::from(min_h));
-        }
-
-        self.data[tile_idx].height = WindowHeight::Fixed(window_height.clamp(1., MAX_PX));
-        self.is_pending_maximized = false;
-        self.update_tile_sizes(animate);
-    }
-
-    fn reset_window_height(&mut self, tile_idx: Option<usize>) {
-        if self.display_mode == ColumnDisplay::Tabbed {
-            // When tabbed, reset window height should work on any window, not just the fixed-size
-            // one.
-            for data in &mut self.data {
-                data.height = WindowHeight::auto_1();
-            }
-        } else {
-            let tile_idx = tile_idx.unwrap_or(self.active_tile_idx);
-            self.data[tile_idx].height = WindowHeight::auto_1();
-        }
-
-        self.update_tile_sizes(true);
-    }
-
-    fn toggle_window_height(&mut self, tile_idx: Option<usize>, forwards: bool) {
-        let tile_idx = tile_idx.unwrap_or(self.active_tile_idx);
-
-        // Start by converting all heights to automatic, since only one window in the column can be
-        // non-auto-height. If the current tile is already non-auto, however, we can skip that
-        // step. Which is not only for optimization, but also preserves automatic weights in case
-        // one window is resized in such a way that other windows hit their min size, and then
-        // back.
-        if matches!(self.data[tile_idx].height, WindowHeight::Auto { .. }) {
-            self.convert_heights_to_auto();
-        }
-
-        let len = self.options.layout.preset_window_heights.len();
-        let preset_idx = match self.data[tile_idx].height {
-            WindowHeight::Preset(idx) if !self.is_pending_maximized => {
-                (idx + if forwards { 1 } else { len - 1 }) % len
-            }
-            _ => {
-                let current = self.data[tile_idx].size.h;
-                let tile = &self.tiles[tile_idx];
-
-                let mut it = self
-                    .options
-                    .layout
-                    .preset_window_heights
-                    .iter()
-                    .copied()
-                    .map(|preset| {
-                        let window_height = match self.resolve_preset_height(preset) {
-                            ResolvedSize::Tile(h) => tile.window_height_for_tile_height(h),
-                            ResolvedSize::Window(h) => h,
-                        };
-                        tile.tile_height_for_window_height(window_height.round().clamp(1., 100000.))
-                    });
-
-                if forwards {
-                    it.position(|resolved| {
-                        // Some allowance for fractional scaling purposes.
-                        current + 1. < resolved
-                    })
-                    .unwrap_or(0)
-                } else {
-                    it.rposition(|resolved| {
-                        // Some allowance for fractional scaling purposes.
-                        resolved + 1. < current
-                    })
-                    .unwrap_or(len - 1)
-                }
-            }
-        };
-        self.data[tile_idx].height = WindowHeight::Preset(preset_idx);
-        self.is_pending_maximized = false;
-        self.update_tile_sizes(true);
-    }
-
-    /// Converts all heights in the column to automatic, preserving the apparent heights.
-    ///
-    /// All weights are recomputed to preserve the current tile heights while "centering" the
-    /// weights at the median window height (it gets weight = 1).
-    ///
-    /// One case where apparent heights will not be preserved is when the column is taller than the
-    /// working area.
-    fn convert_heights_to_auto(&mut self) {
-        let heights: Vec<_> = self.tiles.iter().map(|tile| tile.tile_size().h).collect();
-
-        // Weights are invariant to multiplication: a column with weights 2, 2, 1 is equivalent to
-        // a column with weights 4, 4, 2. So we find the median window height and use that as 1.
-        let mut sorted = heights.clone();
-        sorted.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
-        let median = sorted[sorted.len() / 2];
-
-        for (data, height) in zip(&mut self.data, heights) {
-            let weight = height / median;
-            data.height = WindowHeight::Auto { weight };
-        }
     }
 
     fn set_fullscreen(&mut self, is_fullscreen: bool) {
@@ -5309,9 +5039,6 @@ impl<W: LayoutElement> Column<W> {
                 found_fixed = true;
             }
 
-            if let WindowHeight::Preset(idx) = data.height {
-                assert!(self.options.layout.preset_window_heights.len() > idx);
-            }
 
             let requested_size = tile.window().requested_size().unwrap();
             let requested_tile_height =

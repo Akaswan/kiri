@@ -946,13 +946,10 @@ impl<W: LayoutElement> Layout<W> {
         window: W,
         target: AddWindowTarget<W>,
         width: Option<PresetSize>,
-        height: Option<PresetSize>,
         is_full_width: bool,
         is_floating: bool,
         activate: ActivateWindow,
     ) -> Option<&Output> {
-        let scrolling_height = height.map(SizeChange::from);
-        let id = window.id().clone();
 
         match &mut self.monitor_set {
             MonitorSet::Normal {
@@ -1032,18 +1029,6 @@ impl<W: LayoutElement> Layout<W> {
                     *active_monitor_idx = mon_idx;
                 }
 
-                // Set the default height for scrolling windows.
-                if !is_floating {
-                    if let Some(change) = scrolling_height {
-                        let ws = mon
-                            .workspaces
-                            .iter_mut()
-                            .find(|ws| ws.has_window(&id))
-                            .unwrap();
-                        ws.set_window_height(Some(&id), change);
-                    }
-                }
-
                 Some(&mon.output)
             }
             MonitorSet::NoOutputs { workspaces } => {
@@ -1110,13 +1095,6 @@ impl<W: LayoutElement> Layout<W> {
                     is_floating,
                     None,
                 );
-
-                // Set the default height for scrolling windows.
-                if !is_floating {
-                    if let Some(change) = scrolling_height {
-                        ws.set_window_height(Some(&id), change);
-                    }
-                }
 
                 None
             }
@@ -3027,29 +3005,6 @@ impl<W: LayoutElement> Layout<W> {
         workspace.toggle_window_width(window, forwards);
     }
 
-    pub fn toggle_window_height(&mut self, window: Option<&W::Id>, forwards: bool) {
-        if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
-            if window.is_none() || window == Some(move_.tile.window().id()) {
-                return;
-            }
-        }
-
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
-            return;
-        };
-        workspace.toggle_window_height(window, forwards);
-    }
-
     pub fn toggle_full_width(&mut self) {
         let Some(workspace) = self.active_workspace_mut() else {
             return;
@@ -3085,52 +3040,6 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         workspace.set_window_width(window, change);
-    }
-
-    pub fn set_window_height(&mut self, window: Option<&W::Id>, change: SizeChange) {
-        if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
-            if window.is_none() || window == Some(move_.tile.window().id()) {
-                return;
-            }
-        }
-
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
-            return;
-        };
-        workspace.set_window_height(window, change);
-    }
-
-    pub fn reset_window_height(&mut self, window: Option<&W::Id>) {
-        if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
-            if window.is_none() || window == Some(move_.tile.window().id()) {
-                return;
-            }
-        }
-
-        let workspace = if let Some(window) = window {
-            Some(
-                self.workspaces_mut()
-                    .find(|ws| ws.has_window(window))
-                    .unwrap(),
-            )
-        } else {
-            self.active_workspace_mut()
-        };
-
-        let Some(workspace) = workspace else {
-            return;
-        };
-        workspace.reset_window_height(window);
     }
 
     pub fn expand_column_to_available_width(&mut self) {

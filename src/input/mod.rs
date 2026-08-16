@@ -1641,26 +1641,6 @@ impl State {
                     self.niri.layout.toggle_window_width(Some(&window), false);
                 }
             }
-            Action::SwitchPresetWindowHeight => {
-                self.niri.layout.toggle_window_height(None, true);
-            }
-            Action::SwitchPresetWindowHeightBack => {
-                self.niri.layout.toggle_window_height(None, false);
-            }
-            Action::SwitchPresetWindowHeightById(id) => {
-                let window = self.niri.layout.windows().find(|(_, m)| m.id().get() == id);
-                let window = window.map(|(_, m)| m.window.clone());
-                if let Some(window) = window {
-                    self.niri.layout.toggle_window_height(Some(&window), true);
-                }
-            }
-            Action::SwitchPresetWindowHeightBackById(id) => {
-                let window = self.niri.layout.windows().find(|(_, m)| m.id().get() == id);
-                let window = window.map(|(_, m)| m.window.clone());
-                if let Some(window) = window {
-                    self.niri.layout.toggle_window_height(Some(&window), false);
-                }
-            }
             Action::CenterColumn => {
                 self.niri.layout.center_column();
                 // FIXME: granular
@@ -2035,30 +2015,13 @@ impl State {
                 }
             }
             Action::SetWindowHeight(change) => {
+                // Windows always divide their column height automatically, so this only applies
+                // to the screenshot UI selection.
                 if self.niri.screenshot_ui.is_open() {
                     self.niri.screenshot_ui.set_height(change);
 
                     // FIXME: granular
                     self.niri.queue_redraw_all();
-                } else {
-                    self.niri.layout.set_window_height(None, change);
-                }
-            }
-            Action::SetWindowHeightById { id, change } => {
-                let window = self.niri.layout.windows().find(|(_, m)| m.id().get() == id);
-                let window = window.map(|(_, m)| m.window.clone());
-                if let Some(window) = window {
-                    self.niri.layout.set_window_height(Some(&window), change);
-                }
-            }
-            Action::ResetWindowHeight => {
-                self.niri.layout.reset_window_height(None);
-            }
-            Action::ResetWindowHeightById(id) => {
-                let window = self.niri.layout.windows().find(|(_, m)| m.id().get() == id);
-                let window = window.map(|(_, m)| m.window.clone());
-                if let Some(window) = window {
-                    self.niri.layout.reset_window_height(Some(&window));
                 }
             }
             Action::ExpandColumnToAvailableWidth => {

@@ -4,7 +4,6 @@ use std::time::Duration;
 use insta::assert_snapshot;
 use niri_config::animations::{Curve, EasingParams, Kind};
 use niri_config::Config;
-use niri_ipc::SizeChange;
 use smithay::utils::{Point, Size};
 use wayland_client::protocol::wl_surface::WlSurface;
 
@@ -115,53 +114,6 @@ fn set_up_two_in_column() -> (Fixture, ClientId, WlSurface, WlSurface) {
     f.niri_complete_animations();
 
     (f, id, surface1, surface2)
-}
-
-#[test]
-fn egl_height_resize_animates_next_y() {
-    let (mut f, id, surface1, surface2) = set_up_two_in_column();
-
-    // Issue a resize.
-    f.niri()
-        .layout
-        .set_window_height(None, SizeChange::AdjustFixed(-50));
-    f.double_roundtrip(id);
-
-    // The top window shrinks in response, the bottom remains as is.
-    let window = f.client(id).window(&surface1);
-    window.set_size(100, 50);
-    window.ack_last_and_commit();
-    let window = f.client(id).window(&surface2);
-    window.ack_last_and_commit();
-
-    // This starts the resize animation for the top window and the Y move for the bottom.
-    f.roundtrip(id);
-
-    // No time had passed yet, so we're at the initial state.
-    assert_snapshot!(format_tiles(f.niri()), @r"
-    100 × 100 at x:  0 y:  0
-    200 × 200 at x:  0 y:100
-    ");
-
-    // Advance the time halfway.
-    set_time(f.niri(), Duration::from_millis(500));
-    f.niri().advance_animations();
-
-    // Top window is half-resized at 75 px tall, bottom window is at y=75 matching it.
-    assert_snapshot!(format_tiles(f.niri()), @r"
-    100 ×  75 at x:  0 y:  0
-    200 × 200 at x:  0 y: 75
-    ");
-
-    // Advance the time to completion.
-    set_time(f.niri(), Duration::from_millis(1000));
-    f.niri().advance_animations();
-
-    // Final state at 50 px.
-    assert_snapshot!(format_tiles(f.niri()), @r"
-    100 ×  50 at x:  0 y:  0
-    200 × 200 at x:  0 y: 50
-    ");
 }
 
 #[test]

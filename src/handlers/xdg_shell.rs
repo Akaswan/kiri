@@ -1087,7 +1087,9 @@ impl State {
             } else {
                 width
             };
-            let configure_height = if is_floating { floating_height } else { height };
+            // Tiled windows always divide their column height automatically, so
+            // default-window-height only applies to floating windows.
+            let configure_height = if is_floating { floating_height } else { None };
             ws.configure_new_window(
                 window,
                 configure_width,

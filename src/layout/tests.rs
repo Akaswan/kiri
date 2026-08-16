@@ -560,14 +560,6 @@ enum Op {
         #[proptest(strategy = "proptest::option::of(1..=5usize)")]
         id: Option<usize>,
     },
-    SwitchPresetWindowHeight {
-        #[proptest(strategy = "proptest::option::of(1..=5usize)")]
-        id: Option<usize>,
-    },
-    SwitchPresetWindowHeightBack {
-        #[proptest(strategy = "proptest::option::of(1..=5usize)")]
-        id: Option<usize>,
-    },
     MaximizeColumn,
     MaximizeWindowToEdges {
         #[proptest(strategy = "proptest::option::of(1..=5usize)")]
@@ -579,16 +571,6 @@ enum Op {
         id: Option<usize>,
         #[proptest(strategy = "arbitrary_size_change()")]
         change: SizeChange,
-    },
-    SetWindowHeight {
-        #[proptest(strategy = "proptest::option::of(1..=5usize)")]
-        id: Option<usize>,
-        #[proptest(strategy = "arbitrary_size_change()")]
-        change: SizeChange,
-    },
-    ResetWindowHeight {
-        #[proptest(strategy = "proptest::option::of(1..=5usize)")]
-        id: Option<usize>,
     },
     ExpandColumnToAvailableWidth,
     ToggleWindowFloating {
@@ -869,7 +851,6 @@ impl Op {
                     win,
                     AddWindowTarget::Auto,
                     None,
-                    None,
                     false,
                     is_floating,
                     ActivateWindow::default(),
@@ -937,7 +918,6 @@ impl Op {
                 layout.add_window(
                     win,
                     AddWindowTarget::NextTo(&next_to_id),
-                    None,
                     None,
                     false,
                     is_floating,
@@ -1011,7 +991,6 @@ impl Op {
                 layout.add_window(
                     win,
                     AddWindowTarget::Workspace(ws_id),
-                    None,
                     None,
                     false,
                     is_floating,
@@ -1274,14 +1253,6 @@ impl Op {
                 let id = id.filter(|id| layout.has_window(id));
                 layout.toggle_window_width(id.as_ref(), false);
             }
-            Op::SwitchPresetWindowHeight { id } => {
-                let id = id.filter(|id| layout.has_window(id));
-                layout.toggle_window_height(id.as_ref(), true);
-            }
-            Op::SwitchPresetWindowHeightBack { id } => {
-                let id = id.filter(|id| layout.has_window(id));
-                layout.toggle_window_height(id.as_ref(), false);
-            }
             Op::MaximizeColumn => layout.toggle_full_width(),
             Op::MaximizeWindowToEdges { id } => {
                 let id = id.or_else(|| layout.focus().map(|win| *win.id()));
@@ -1297,14 +1268,6 @@ impl Op {
             Op::SetWindowWidth { id, change } => {
                 let id = id.filter(|id| layout.has_window(id));
                 layout.set_window_width(id.as_ref(), change);
-            }
-            Op::SetWindowHeight { id, change } => {
-                let id = id.filter(|id| layout.has_window(id));
-                layout.set_window_height(id.as_ref(), change);
-            }
-            Op::ResetWindowHeight { id } => {
-                let id = id.filter(|id| layout.has_window(id));
-                layout.reset_window_height(id.as_ref());
             }
             Op::ExpandColumnToAvailableWidth => layout.expand_column_to_available_width(),
             Op::ToggleWindowFloating { id } => {
@@ -2093,26 +2056,6 @@ fn workspaces_update_original_output_on_moving_to_same_monitor() {
 }
 
 #[test]
-fn large_negative_height_change() {
-    let ops = [
-        Op::AddOutput(1),
-        Op::AddWindow {
-            params: TestWindowParams::new(1),
-        },
-        Op::SetWindowHeight {
-            id: None,
-            change: SizeChange::AdjustProportion(-1e129),
-        },
-    ];
-
-    let mut options = Options::default();
-    options.layout.border.off = false;
-    options.layout.border.width = 1.;
-
-    check_ops_with_options(options, ops);
-}
-
-#[test]
 fn large_max_size() {
     let ops = [
         Op::AddOutput(1),
@@ -2355,131 +2298,6 @@ fn config_change_updates_cached_sizes() {
     layout.update_config(&config);
 
     layout.verify_invariants();
-}
-
-#[test]
-fn preset_height_change_removes_preset() {
-    let mut config = Config::default();
-    config.layout.preset_window_heights = vec![PresetSize::Fixed(1), PresetSize::Fixed(2)];
-
-    let mut layout = Layout::new(Clock::default(), &config);
-
-    let ops = [
-        Op::AddOutput(1),
-        Op::AddWindow {
-            params: TestWindowParams::new(1),
-        },
-        Op::AddWindow {
-            params: TestWindowParams::new(2),
-        },
-        Op::ConsumeOrExpelWindowLeft { id: None },
-        Op::SwitchPresetWindowHeight { id: None },
-        Op::SwitchPresetWindowHeight { id: None },
-    ];
-    for op in ops {
-        op.apply(&mut layout);
-    }
-
-    // Leave only one.
-    config.layout.preset_window_heights = vec![PresetSize::Fixed(1)];
-
-    layout.update_config(&config);
-
-    layout.verify_invariants();
-}
-
-#[test]
-fn set_window_height_recomputes_to_auto() {
-    let ops = [
-        Op::AddOutput(1),
-        Op::AddWindow {
-            params: TestWindowParams::new(0),
-        },
-        Op::AddWindow {
-            params: TestWindowParams::new(1),
-        },
-        Op::ConsumeOrExpelWindowLeft { id: None },
-        Op::AddWindow {
-            params: TestWindowParams::new(2),
-        },
-        Op::ConsumeOrExpelWindowLeft { id: None },
-        Op::SetWindowHeight {
-            id: None,
-            change: SizeChange::SetFixed(100),
-        },
-        Op::FocusWindowUp,
-        Op::SetWindowHeight {
-            id: None,
-            change: SizeChange::SetFixed(200),
-        },
-    ];
-
-    check_ops(ops);
-}
-
-#[test]
-fn one_window_in_column_becomes_weight_1() {
-    let ops = [
-        Op::AddOutput(1),
-        Op::AddWindow {
-            params: TestWindowParams::new(0),
-        },
-        Op::AddWindow {
-            params: TestWindowParams::new(1),
-        },
-        Op::ConsumeOrExpelWindowLeft { id: None },
-        Op::AddWindow {
-            params: TestWindowParams::new(2),
-        },
-        Op::ConsumeOrExpelWindowLeft { id: None },
-        Op::SetWindowHeight {
-            id: None,
-            change: SizeChange::SetFixed(100),
-        },
-        Op::Communicate(2),
-        Op::FocusWindowUp,
-        Op::SetWindowHeight {
-            id: None,
-            change: SizeChange::SetFixed(200),
-        },
-        Op::Communicate(1),
-        Op::CloseWindow(0),
-        Op::CloseWindow(1),
-    ];
-
-    check_ops(ops);
-}
-
-#[test]
-fn fixed_height_takes_max_non_auto_into_account() {
-    let ops = [
-        Op::AddOutput(1),
-        Op::AddWindow {
-            params: TestWindowParams::new(0),
-        },
-        Op::SetWindowHeight {
-            id: Some(0),
-            change: SizeChange::SetFixed(704),
-        },
-        Op::AddWindow {
-            params: TestWindowParams::new(1),
-        },
-        Op::ConsumeOrExpelWindowLeft { id: None },
-    ];
-
-    let options = Options {
-        layout: niri_config::Layout {
-            border: niri_config::Border {
-                off: false,
-                width: 4.,
-                ..Default::default()
-            },
-            gaps: 0.,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    check_ops_with_options(options, ops);
 }
 
 #[test]
@@ -2995,22 +2813,6 @@ fn set_width_fixed_negative() {
         },
         Op::ToggleWindowFloating { id: Some(3) },
         Op::SetColumnWidth(SizeChange::SetFixed(-100)),
-    ];
-    check_ops(ops);
-}
-
-#[test]
-fn set_height_fixed_negative() {
-    let ops = [
-        Op::AddOutput(3),
-        Op::AddWindow {
-            params: TestWindowParams::new(3),
-        },
-        Op::ToggleWindowFloating { id: Some(3) },
-        Op::SetWindowHeight {
-            id: None,
-            change: SizeChange::SetFixed(-100),
-        },
     ];
     check_ops(ops);
 }
@@ -3576,7 +3378,6 @@ fn tabs_with_different_border() {
                 ..TestWindowParams::new(2)
             },
         },
-        Op::SwitchPresetWindowHeight { id: None },
         Op::ToggleColumnTabbedDisplay,
         Op::AddWindow {
             params: TestWindowParams::new(3),

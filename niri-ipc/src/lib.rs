@@ -688,28 +688,20 @@ pub enum Action {
         feature = "clap",
         clap(about = "Change the height of the focused window")
     )]
-    SetWindowHeight {
-        /// Id of the window whose height to set.
-        ///
-        /// If `None`, uses the focused window.
-        #[cfg_attr(feature = "clap", arg(long))]
-        id: Option<u64>,
-
-        /// How to change the height.
-        #[cfg_attr(feature = "clap", arg(allow_hyphen_values = true))]
-        change: SizeChange,
-    },
     /// Reset the height of a window back to automatic.
     #[cfg_attr(
         feature = "clap",
         clap(about = "Reset the height of the focused window back to automatic")
     )]
-    ResetWindowHeight {
-        /// Id of the window whose height to reset.
-        ///
-        /// If `None`, uses the focused window.
-        #[cfg_attr(feature = "clap", arg(long))]
-        id: Option<u64>,
+    /// Set the height of the screenshot UI selection.
+    ///
+    /// Plenum windows always divide their column height automatically, so this no longer
+    /// applies to windows; it remains for resizing the interactive screenshot selection.
+    #[cfg_attr(feature = "clap", clap(about = "Set the height of the screenshot selection"))]
+    SetWindowHeight {
+        /// How to change the height.
+        #[cfg_attr(feature = "clap", arg())]
+        change: SizeChange,
     },
     /// Switch between preset column widths.
     SwitchPresetColumnWidth {},
@@ -726,22 +718,6 @@ pub enum Action {
     /// Switch between preset window widths backwards.
     SwitchPresetWindowWidthBack {
         /// Id of the window whose width to switch.
-        ///
-        /// If `None`, uses the focused window.
-        #[cfg_attr(feature = "clap", arg(long))]
-        id: Option<u64>,
-    },
-    /// Switch between preset window heights.
-    SwitchPresetWindowHeight {
-        /// Id of the window whose height to switch.
-        ///
-        /// If `None`, uses the focused window.
-        #[cfg_attr(feature = "clap", arg(long))]
-        id: Option<u64>,
-    },
-    /// Switch between preset window heights backwards.
-    SwitchPresetWindowHeightBack {
-        /// Id of the window whose height to switch.
         ///
         /// If `None`, uses the focused window.
         #[cfg_attr(feature = "clap", arg(long))]

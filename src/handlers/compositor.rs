@@ -93,7 +93,6 @@ impl CompositorHandler for State {
                     let (
                         rules,
                         width,
-                        height,
                         is_full_width,
                         output,
                         workspace_id,
@@ -101,7 +100,7 @@ impl CompositorHandler for State {
                     ) = if let InitialConfigureState::Configured {
                         rules,
                         width,
-                        height,
+                        height: _,
                         floating_width: _,
                         floating_height: _,
                         is_full_width,
@@ -123,7 +122,6 @@ impl CompositorHandler for State {
                         (
                             rules,
                             width,
-                            height,
                             is_full_width,
                             output,
                             workspace_id,
@@ -135,7 +133,6 @@ impl CompositorHandler for State {
                         debug!("window mapped without proper initial configure");
                         (
                             ResolvedWindowRules::default(),
-                            None,
                             None,
                             false,
                             None,
@@ -214,7 +211,6 @@ impl CompositorHandler for State {
                         mapped,
                         target,
                         width,
-                        height,
                         is_full_width,
                         is_floating,
                         activate,
