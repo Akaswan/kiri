@@ -759,12 +759,18 @@ impl<W: LayoutElement> ScrollingSpace<W> {
     /// This is what makes the first two cases cover the viewport exactly. Proportions resolve
     /// as `(working_width - gaps) * p - gaps`, so two halves or three thirds add up to the
     /// working area with the gaps in between, leaving no dead space to scroll into.
+    fn width_policy_for(column_count: usize) -> Option<PlenumWidth> {
+        match column_count {
+            0 => None,
+            1 => Some(PlenumWidth::Locked(ColumnWidth::Proportion(1.))),
+            2 => Some(PlenumWidth::Locked(ColumnWidth::Proportion(0.5))),
+            _ => Some(PlenumWidth::Floor(ColumnWidth::Proportion(1. / 3.))),
+        }
+    }
+
     fn apply_width_policy(&mut self, animate: bool) {
-        let policy = match self.columns.len() {
-            0 => return,
-            1 => PlenumWidth::Locked(ColumnWidth::Proportion(1.)),
-            2 => PlenumWidth::Locked(ColumnWidth::Proportion(0.5)),
-            _ => PlenumWidth::Floor(ColumnWidth::Proportion(1. / 3.)),
+        let Some(policy) = Self::width_policy_for(self.columns.len()) else {
+            return;
         };
 
         for (idx, col) in self.columns.iter_mut().enumerate() {
@@ -1180,6 +1186,19 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             self.scale,
             self.options.clone(),
         );
+
+        // Size the incoming column to the policy it is about to land on *before* inserting it.
+        // Otherwise it is built at its preset width, rendered for a frame, and only then resized
+        // by apply_width_policy below -- which reads as the window popping open at half width and
+        // growing out of the left edge.
+        if column.pending_sizing_mode().is_normal() {
+            let policy = Self::width_policy_for(self.columns.len() + 1);
+            if column.plenum_width != policy {
+                column.plenum_width = policy;
+                column.update_tile_sizes(false);
+            }
+        }
+
         self.data.insert(idx, ColumnData::new(&column));
         self.columns.insert(idx, column);
 

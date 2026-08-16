@@ -3428,6 +3428,8 @@ impl<W: LayoutElement> Layout<W> {
     /// Neither the focused monitor nor the pointer moves -- only the contents are exchanged --
     /// so the cursor stays on the physical display it was already on.
     pub fn swap_workspace_with_output(&mut self, other: &Output) -> bool {
+        let anim_config = self.options.animations.workspace_switch.0;
+
         let MonitorSet::Normal {
             monitors,
             active_monitor_idx,
@@ -3463,6 +3465,18 @@ impl<W: LayoutElement> Layout<W> {
 
         let other_target = monitors[other_idx].active_workspace_idx();
         monitors[other_idx].insert_workspace(from_this, other_target, true);
+
+        // Slide the arriving contents in rather than cutting to them. The two monitors pull from
+        // opposite vertical edges, so the exchange reads as the workspaces trading places instead
+        // of both refreshing in the same direction.
+        for (mon_idx, dir) in [(this_idx, -1.), (other_idx, 1.)] {
+            let ws_idx = monitors[mon_idx].active_workspace_idx();
+            let ws = &mut monitors[mon_idx].workspaces[ws_idx];
+            let from_y = ws.view_size().h * dir;
+            for tile in ws.tiles_mut() {
+                tile.animate_move_y_from_with_config(from_y, anim_config);
+            }
+        }
 
         true
     }
