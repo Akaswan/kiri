@@ -64,11 +64,14 @@ height control, so the vertical dimension satisfies coverage by construction.
 
 * **Horizontal ejection (`shove-left` / `shove-right`):** extracts the focused
   window from its stack into a new independent column on that side. The source
-  column redistributes its remaining windows.
-* **Vertical stacking (`shove-up` / `shove-down`):** merges the focused window
-  into the adjacent column's stack in that direction.
+  column redistributes its remaining windows. Focus follows the window.
 * **Width toggle:** cycles the active column between 1/2 and 1/3. Active only at
   three or more columns; inert at one or two, where widths are locked.
+
+There is no manual "shove into a stack" counterpart. Windows enter stacks
+automatically via the placement rule above, and niri's inherited
+`consume-window-into-column` and `consume-or-expel-window-left`/`-right` remain
+available for merging by hand.
 
 ---
 
@@ -150,7 +153,7 @@ Because Mod is Alt, `Mod+Alt+*` is not expressible, so the shove operations use
 | **Focus column / window** | `Mod + H/J/K/L` | Navigate across windows and columns. |
 | **Move window locally** | `Mod + Shift + H/J/K/L` | Reorder within a stack, or swap adjacent columns. |
 | **Shove horizontal (eject)** | `Mod + Ctrl + H` / `Mod + Ctrl + L` | Eject the focused window into a new column. |
-| **Shove vertical (stack)** | `Mod + Ctrl + K` / `Mod + Ctrl + J` | Merge the focused window into an adjacent stack. |
+| **Consume / expel** | `Mod + BracketLeft` / `Mod + BracketRight` | Merge a neighbouring window into this stack, or push one out. |
 | **Toggle column width** | `Mod + R` / `Mod + Shift + R` | Cycle active column between 1/2 and 1/3. |
 | **Swap monitor workspaces** | `Mod + S` | Exchange active workspaces across displays. |
 | **Workspace navigation** | `Mod + O` / `Mod + P` | Cycle focused workspace. |
@@ -203,8 +206,9 @@ Route new windows into the active column once two columns exist, up to
 *Touches:* `src/layout/scrolling.rs`, `niri-config/src/layout.rs`
 
 ### Stage 5 — Shove actions
-Four new directional actions with clean eject/merge semantics, distinct from the
-existing context-dependent consume-or-expel pair.
+Two new directional eject actions, distinct from the existing
+context-dependent consume-or-expel pair, which operates on the last tile in a
+column rather than the focused one.
 
 *Touches:* `niri-ipc/src/lib.rs`, `src/layout/mod.rs`, `src/layout/scrolling.rs`
 

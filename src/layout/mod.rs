@@ -3420,6 +3420,54 @@ impl<W: LayoutElement> Layout<W> {
         activate
     }
 
+    /// Exchanges the active workspace of the focused monitor with that of `other`.
+    ///
+    /// Unlike `move_workspace_to_output`, which is one-directional and leaves the destination's
+    /// own workspace where it was, this moves both: each monitor ends up showing the other's
+    /// column and stack structure, resized against its own working area.
+    ///
+    /// Neither the focused monitor nor the pointer moves -- only the contents are exchanged --
+    /// so the cursor stays on the physical display it was already on.
+    pub fn swap_workspace_with_output(&mut self, other: &Output) -> bool {
+        let MonitorSet::Normal {
+            monitors,
+            active_monitor_idx,
+            ..
+        } = &mut self.monitor_set
+        else {
+            return false;
+        };
+
+        let this_idx = *active_monitor_idx;
+        let Some(other_idx) = monitors.iter().position(|mon| mon.output == *other) else {
+            return false;
+        };
+        if this_idx == other_idx {
+            return false;
+        }
+
+        let this_ws_idx = monitors[this_idx].active_workspace_idx();
+        let other_ws_idx = monitors[other_idx].active_workspace_idx();
+
+        let mut from_this = monitors[this_idx].remove_workspace_by_idx(this_ws_idx);
+        let mut from_other = monitors[other_idx].remove_workspace_by_idx(other_ws_idx);
+
+        // Each workspace now belongs to the display it is moving to, so that a later monitor
+        // reconnect restores it there rather than bouncing it back.
+        from_this.original_output = OutputId::new(&monitors[other_idx].output);
+        from_other.original_output = OutputId::new(&monitors[this_idx].output);
+
+        // Removal can shift the active index (and can insert a spare empty workspace), so read
+        // it back rather than reusing the index captured above.
+        let this_target = monitors[this_idx].active_workspace_idx();
+        monitors[this_idx].insert_workspace(from_other, this_target, true);
+
+        let other_target = monitors[other_idx].active_workspace_idx();
+        monitors[other_idx].insert_workspace(from_this, other_target, true);
+
+        true
+    }
+
     pub fn set_fullscreen(&mut self, id: &W::Id, is_fullscreen: bool) {
         // Check if this is a request to unset the windowed fullscreen state.
         if !is_fullscreen {

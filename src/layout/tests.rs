@@ -488,6 +488,7 @@ enum Op {
     ExpelWindowFromColumn,
     SwapWindowInDirection(#[proptest(strategy = "arbitrary_scroll_direction()")] ScrollDirection),
     ShoveHorizontal(#[proptest(strategy = "arbitrary_scroll_direction()")] ScrollDirection),
+    SwapMonitorWorkspaces(#[proptest(strategy = "1..=5usize")] usize),
     ToggleColumnTabbedDisplay,
     SetColumnDisplay(#[proptest(strategy = "arbitrary_column_display()")] ColumnDisplay),
     CenterColumn,
@@ -1112,6 +1113,13 @@ impl Op {
             Op::ExpelWindowFromColumn => layout.expel_from_column(),
             Op::SwapWindowInDirection(direction) => layout.swap_window_in_direction(direction),
             Op::ShoveHorizontal(direction) => layout.shove_horizontal(direction),
+            Op::SwapMonitorWorkspaces(id) => {
+                let name = format!("output{id}");
+                let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
+                    return;
+                };
+                layout.swap_workspace_with_output(&output);
+            }
             Op::ToggleColumnTabbedDisplay => layout.toggle_column_tabbed_display(),
             Op::SetColumnDisplay(display) => layout.set_column_display(display),
             Op::CenterColumn => layout.center_column(),
@@ -3863,4 +3871,41 @@ fn plenum_shove_does_nothing_for_a_lone_window() {
     ops.push(Op::CompleteAnimations);
     let layout = check_ops_with_options(plenum_options_no_stacking(), ops);
     assert_eq!(column_tile_counts(&layout), vec![1, 1]);
+}
+
+#[test]
+fn plenum_swap_monitor_workspaces_exchanges_both_sides() {
+    // Two outputs, one window on each. After the swap each output shows the other's window.
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(0),
+        },
+        Op::Communicate(0),
+        Op::AddOutput(2),
+        Op::FocusOutput(2),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::Communicate(1),
+        Op::FocusOutput(1),
+    ];
+    let mut layout = check_ops(ops);
+
+    let on_output = |layout: &Layout<TestWindow>, name: &str| -> Vec<usize> {
+        let output = layout.outputs().find(|o| o.name() == name).unwrap().clone();
+        let mon = layout.monitor_for_output(&output).unwrap();
+        mon.active_workspace_ref()
+            .windows()
+            .map(|w| w.0.id)
+            .collect()
+    };
+
+    assert_eq!(on_output(&layout, "output1"), vec![0]);
+    assert_eq!(on_output(&layout, "output2"), vec![1]);
+
+    check_ops_on_layout(&mut layout, [Op::SwapMonitorWorkspaces(2)]);
+
+    assert_eq!(on_output(&layout, "output1"), vec![1]);
+    assert_eq!(on_output(&layout, "output2"), vec![0]);
 }

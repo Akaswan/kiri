@@ -761,6 +761,12 @@ pub enum Action {
     },
     /// Show the hotkey overlay.
     ShowHotkeyOverlay {},
+    /// Swap the active workspaces of the focused monitor and the next one.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Swap the active workspaces of two monitors")
+    )]
+    SwapMonitorWorkspaces {},
     /// Move the focused workspace to the monitor to the left.
     MoveWorkspaceToMonitorLeft {},
     /// Move the focused workspace to the monitor to the right.

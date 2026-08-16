@@ -2087,6 +2087,15 @@ impl State {
                     }
                 }
             }
+            Action::SwapMonitorWorkspaces => {
+                if let Some(output) = self.niri.output_next() {
+                    // Deliberately no cursor warp: the swap exchanges what each display shows
+                    // without moving focus, so the pointer stays on its own monitor.
+                    self.niri.layout.swap_workspace_with_output(&output);
+                }
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
             Action::MoveWorkspaceToMonitorNext => {
                 if let Some(output) = self.niri.output_next() {
                     self.niri.layout.move_workspace_to_output(&output);
