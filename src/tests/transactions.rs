@@ -41,12 +41,19 @@ fn column_resize_waits_for_both_windows() {
 
     let surface1 = create_window(&mut f, id, 100, 100);
     let surface2 = create_window(&mut f, id, 200, 200);
+    // Two extra columns so the ribbon is past the locked-width thresholds: with one or two
+    // columns Plenum fixes the widths to cover the working area, and set_column_width below
+    // would have nothing to do.
+    let _filler1 = create_window(&mut f, id, 100, 100);
+    let _filler2 = create_window(&mut f, id, 100, 100);
     f.double_roundtrip(id);
 
     let _ = f.client(id).window(&surface1).recent_configures();
     let _ = f.client(id).window(&surface2).recent_configures();
 
     // Consume into one column.
+    f.niri().layout.focus_column_first();
+    f.niri().layout.focus_right();
     f.niri().layout.consume_or_expel_window_left(None);
     f.double_roundtrip(id);
 
@@ -68,9 +75,11 @@ fn column_resize_waits_for_both_windows() {
     f.double_roundtrip(id);
 
     // This should say 100 × 100 and 200 × 200.
-    assert_snapshot!(format_window_sizes(f.niri()), @r"
+    assert_snapshot!(format_window_sizes(f.niri()), @"
     100 × 100
     200 × 200
+    100 × 100
+    100 × 100
     ");
 
     // Issue a resize.
@@ -86,9 +95,11 @@ fn column_resize_waits_for_both_windows() {
     f.double_roundtrip(id);
 
     // This should still say 100 × 100 as we're waiting in a transaction for the second window.
-    assert_snapshot!(format_window_sizes(f.niri()), @r"
+    assert_snapshot!(format_window_sizes(f.niri()), @"
     100 × 100
     200 × 200
+    100 × 100
+    100 × 100
     ");
 
     // Commit window 2 in response to resize.
@@ -98,8 +109,10 @@ fn column_resize_waits_for_both_windows() {
     f.double_roundtrip(id);
 
     // This should say 300 × 300 and 400 × 400 as the transaction completed.
-    assert_snapshot!(format_window_sizes(f.niri()), @r"
+    assert_snapshot!(format_window_sizes(f.niri()), @"
     300 × 300
     400 × 400
+    100 × 100
+    100 × 100
     ");
 }

@@ -185,6 +185,12 @@ pub struct Column<W: LayoutElement> {
     /// Whether this column is full-width.
     is_full_width: bool,
 
+    /// Constraint the ribbon's sizing policy places on this column's width, if any.
+    ///
+    /// `width` keeps the user's own preference untouched underneath, so it is restored when
+    /// the constraint lifts.
+    plenum_width: Option<PlenumWidth>,
+
     /// Whether this column is going to be fullscreen.
     ///
     /// This is the compositor-side fullscreen state, so it changes immediately upon
@@ -258,6 +264,21 @@ pub enum ColumnWidth {
     Proportion(f64),
     /// Fixed width in logical pixels.
     Fixed(f64),
+}
+
+/// Constraint the ribbon's sizing policy places on a column's width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlenumWidth {
+    /// Exact width the ribbon requires, overriding the column's own preference.
+    ///
+    /// Used with one or two columns, where the widths must cover the working area exactly.
+    Locked(ColumnWidth),
+    /// Lower bound; the column keeps its own preference above this.
+    ///
+    /// Used from three columns up. A floor of one third is what makes the ribbon at least as
+    /// wide as the working area no matter how narrow a column would otherwise be, including
+    /// when a window rule leaves the width up to the client.
+    Floor(ColumnWidth),
 }
 
 /// Height of a window in a column.
@@ -703,6 +724,44 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
     }
 
+    /// Applies Plenum's column width policy for the current column count.
+    ///
+    /// * One column fills the working area.
+    /// * Two columns lock to an even split.
+    /// * Three or more columns keep whatever width each was given, so their widths sum to at
+    ///   least the working area (the smallest preset is a third) and the ribbon scrolls.
+    ///
+    /// Columns that are fullscreen or maximized opt out: they deliberately size themselves
+    /// against the output rather than the ribbon.
+    ///
+    /// This is what makes the first two cases cover the viewport exactly. Proportions resolve
+    /// as `(working_width - gaps) * p - gaps`, so two halves or three thirds add up to the
+    /// working area with the gaps in between, leaving no dead space to scroll into.
+    fn apply_width_policy(&mut self, animate: bool) {
+        let policy = match self.columns.len() {
+            0 => return,
+            1 => PlenumWidth::Locked(ColumnWidth::Proportion(1.)),
+            2 => PlenumWidth::Locked(ColumnWidth::Proportion(0.5)),
+            _ => PlenumWidth::Floor(ColumnWidth::Proportion(1. / 3.)),
+        };
+
+        for (idx, col) in self.columns.iter_mut().enumerate() {
+            let policy = if col.pending_sizing_mode().is_normal() {
+                Some(policy)
+            } else {
+                None
+            };
+
+            if col.plenum_width == policy {
+                continue;
+            }
+
+            col.plenum_width = policy;
+            col.update_tile_sizes(animate);
+            self.data[idx].update(col);
+        }
+    }
+
     /// Total width of the ribbon: from the left edge of the first column to the right edge of
     /// the last, gaps between columns included.
     fn ribbon_width(&self) -> f64 {
@@ -1082,6 +1141,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             self.active_column_idx += 1;
         }
 
+        // The column count changed, so the locked widths may no longer apply.
+        self.apply_width_policy(anim_config.is_some() || !was_empty);
+
         // Animate movement of other columns.
         let offset = self.column_x(idx + 1) - self.column_x(idx);
         let config = anim_config.unwrap_or(self.options.animations.window_movement.0);
@@ -1257,6 +1319,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         let column = self.columns.remove(column_idx);
         self.data.remove(column_idx);
+
+        // Remaining columns rebalance to absorb the freed space.
+        self.apply_width_policy(true);
 
         if column_idx + 1 == self.active_column_idx {
             // The previous column, that we were going to activate upon removal of the active
@@ -3628,6 +3693,49 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 );
             }
 
+            // Plenum invariant: with one or two columns the ribbon covers the working area
+            // exactly, and from three columns up it is at least as wide. Together with the view
+            // clamp below, this is what guarantees no dead space is ever on screen.
+            //
+            // Skipped when any column is fullscreen or maximized (those size themselves against
+            // the output, not the ribbon), when a client's own min/max width prevents the
+            // column from taking its share, and for a degenerate working area.
+            let all_normal = self
+                .columns
+                .iter()
+                .all(|col| col.sizing_mode().is_normal());
+            // Sizing is a request, not a command: coverage is a statement about the settled
+            // state, so skip while any client still owes a response to its last configure.
+            let all_settled = self.columns.iter().flat_map(|col| &col.tiles).all(|tile| {
+                tile.window().requested_size() == Some(tile.window().size())
+            });
+            let width_constrained_client = zip(&self.columns, &self.data).any(|(col, data)| {
+                let min = col
+                    .tiles
+                    .iter()
+                    .map(|tile| tile.min_size_nonfullscreen().w)
+                    .fold(0., f64::max);
+                let max = col
+                    .tiles
+                    .iter()
+                    .map(|tile| tile.max_size_nonfullscreen().w)
+                    .filter(|w| *w > 0.)
+                    .fold(f64::INFINITY, f64::min);
+                data.width <= min || data.width >= max
+            });
+            if all_normal && all_settled && !width_constrained_client && self.working_area.size.w > 0. {
+                let gaps = self.options.layout.gaps;
+                let covered = self.ribbon_width() + gaps * 2.;
+                let slack = 1. / self.scale + 1e-6;
+                assert!(
+                    covered + slack >= self.working_area.size.w,
+                    "the ribbon ({covered}) must cover the working area ({}); \
+                     {} column(s)",
+                    self.working_area.size.w,
+                    self.columns.len(),
+                );
+            }
+
             // Plenum invariant: the rendered view never extends past either end of the ribbon,
             // so no desktop background beyond the configured gaps is ever exposed.
             if let Some((lo, hi)) = self.view_pos_bounds(self.active_column_idx) {
@@ -3807,6 +3915,7 @@ impl<W: LayoutElement> Column<W> {
             width,
             preset_width_idx,
             is_full_width,
+            plenum_width: None,
             is_pending_maximized: false,
             is_pending_fullscreen: false,
             display_mode,
@@ -4397,6 +4506,8 @@ impl<W: LayoutElement> Column<W> {
 
         let width = if self.is_full_width {
             ColumnWidth::Proportion(1.)
+        } else if let Some(PlenumWidth::Locked(width)) = self.plenum_width {
+            width
         } else {
             self.width
         };
@@ -4405,6 +4516,15 @@ impl<W: LayoutElement> Column<W> {
         let extra_size = self.extra_size();
 
         let width = self.resolve_column_width(width);
+        // The ribbon's floor is applied before the client's own min/max, so a client that
+        // insists on being narrower still wins -- it just leaves the ribbon short, which the
+        // coverage invariant accounts for.
+        let width = match self.plenum_width {
+            Some(PlenumWidth::Floor(floor)) => {
+                f64::max(width, self.resolve_column_width(floor))
+            }
+            _ => width,
+        };
         let width = f64::max(f64::min(width, max_width), min_width);
         let max_tile_height = working_size.h - self.options.layout.gaps * 2. - extra_size.h;
 

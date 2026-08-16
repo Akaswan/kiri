@@ -3077,6 +3077,15 @@ fn preset_column_width_fixed_correct_with_border() {
         Op::AddWindow {
             params: TestWindowParams::new(0),
         },
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        // Preset widths only apply from three columns up: one and two column layouts lock to
+        // widths that cover the working area exactly.
+        Op::FocusColumnFirst,
         Op::SwitchPresetColumnWidth,
     ];
 
@@ -3124,6 +3133,13 @@ fn preset_column_width_reset_after_set_width() {
         Op::AddWindow {
             params: TestWindowParams::new(0),
         },
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        Op::FocusColumnFirst,
         Op::SwitchPresetColumnWidth,
         Op::SetWindowWidth {
             id: None,
@@ -3659,4 +3675,89 @@ proptest! {
 
         check_ops_with_options(options, ops);
     }
+}
+
+/// Widths of the columns on the active workspace, in ribbon order.
+fn column_widths(layout: &Layout<TestWindow>) -> Vec<f64> {
+    let ws = layout.active_workspace().unwrap();
+    let mut by_x: Vec<_> = ws
+        .tiles_with_render_positions()
+        .map(|(tile, pos, _)| (pos.x, tile.tile_size().w))
+        .collect();
+    by_x.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    by_x.dedup_by(|a, b| a.0 == b.0);
+    by_x.into_iter().map(|(_, w)| w).collect()
+}
+
+/// Opens `n` windows, then lets every client settle at the size it was last asked for.
+///
+/// The settle pass matters: adding a column re-requests the widths of the columns already
+/// there, and those windows only take the new size once they respond.
+fn plenum_ops(n: usize) -> Vec<Op> {
+    let mut ops = vec![Op::AddOutput(1)];
+    for id in 0..n {
+        ops.push(Op::AddWindow {
+            params: TestWindowParams::new(id),
+        });
+        ops.push(Op::Communicate(id));
+    }
+    ops.extend((0..n).map(Op::Communicate));
+    ops
+}
+
+#[test]
+fn plenum_one_column_fills_the_working_area() {
+    let layout = check_ops(plenum_ops(1));
+    // 1280 wide output, 16px gaps: the single column spans the working area minus the outer gaps.
+    assert_eq!(column_widths(&layout), vec![1280. - 16. * 2.]);
+}
+
+#[test]
+fn plenum_two_columns_lock_to_an_even_split() {
+    let layout = check_ops(plenum_ops(2));
+    let widths = column_widths(&layout);
+    assert_eq!(widths.len(), 2);
+    assert_eq!(widths[0], widths[1], "two columns must split evenly");
+    // Both columns plus the gap between them and the two outer gaps cover the working area.
+    assert_eq!(widths[0] + widths[1] + 16. * 3., 1280.);
+}
+
+#[test]
+fn plenum_three_columns_overflow_and_scroll() {
+    let layout = check_ops(plenum_ops(3));
+    let widths = column_widths(&layout);
+    assert_eq!(widths.len(), 3);
+    // Past two columns the widths are no longer locked, but a floor of one third keeps the
+    // ribbon at least as wide as the working area, so there is nothing to scroll into.
+    //
+    // Tile sizes round to whole pixels, so three exact thirds can land a pixel short. That
+    // rounding slack is the same one the coverage invariant allows.
+    let covered: f64 = widths.iter().sum::<f64>() + 16. * 4.;
+    assert!(
+        covered >= 1280. - 1.,
+        "ribbon {covered} must cover the working area 1280"
+    );
+}
+
+#[test]
+fn plenum_closing_a_column_rebalances() {
+    let mut ops = plenum_ops(2);
+    ops.push(Op::CloseWindow(1));
+    ops.push(Op::Communicate(0));
+    let layout = check_ops(ops);
+    // Going from two columns back to one restores full width rather than leaving a gap.
+    assert_eq!(column_widths(&layout), vec![1280. - 16. * 2.]);
+}
+
+#[test]
+fn plenum_going_from_three_to_two_columns_locks_the_split() {
+    let mut ops = plenum_ops(3);
+    ops.push(Op::CloseWindow(2));
+    ops.push(Op::Communicate(0));
+    ops.push(Op::Communicate(1));
+    let layout = check_ops(ops);
+    let widths = column_widths(&layout);
+    assert_eq!(widths.len(), 2);
+    assert_eq!(widths[0], widths[1]);
+    assert_eq!(widths[0] + widths[1] + 16. * 3., 1280.);
 }
