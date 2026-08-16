@@ -1121,4 +1121,3 @@ layout {
         @"size: 1920 × 1080, bounds: 1920 × 1080, states: [Activated]"
     );
 }
-

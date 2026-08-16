@@ -950,7 +950,6 @@ impl<W: LayoutElement> Layout<W> {
         is_floating: bool,
         activate: ActivateWindow,
     ) -> Option<&Output> {
-
         match &mut self.monitor_set {
             MonitorSet::Normal {
                 monitors,

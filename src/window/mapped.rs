@@ -24,8 +24,8 @@ use wayland_backend::server::Credentials;
 use super::{ResolvedWindowRules, WindowRef};
 use crate::handlers::KdeDecorationsModeState;
 use crate::layout::{
-    ConfigureIntent, LayoutElement, LayoutElementRenderElement,
-    LayoutElementRenderSnapshot, SizingMode,
+    ConfigureIntent, LayoutElement, LayoutElementRenderElement, LayoutElementRenderSnapshot,
+    SizingMode,
 };
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;

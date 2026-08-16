@@ -254,7 +254,6 @@ struct TileData {
 
     /// Cached actual size of the tile.
     size: Size<f64, Logical>,
-
 }
 
 /// Width of a column.
@@ -1513,7 +1512,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         if col_idx == self.active_column_idx {
-
             // When the active column goes fullscreen, store the view offset to restore later.
             let is_normal = self.columns[col_idx].sizing_mode().is_normal();
             if was_normal && !is_normal {
@@ -2402,7 +2400,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             self.active_column_idx,
             self.options.animations.horizontal_view_movement.0,
         );
-
     }
 
     pub fn center_window(&mut self, window: Option<&W::Id>) {
@@ -2811,7 +2808,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         let col = &mut self.columns[self.active_column_idx];
         col.toggle_width(None, forwards);
-
     }
 
     pub fn toggle_full_width(&mut self) {
@@ -2821,7 +2817,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         let col = &mut self.columns[self.active_column_idx];
         col.toggle_full_width();
-
     }
 
     pub fn set_window_width(&mut self, window: Option<&W::Id>, change: SizeChange) {
@@ -2844,7 +2839,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         };
 
         col.set_column_width(change, tile_idx, true);
-
     }
 
     pub fn toggle_window_width(&mut self, window: Option<&W::Id>, forwards: bool) {
@@ -2867,7 +2861,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         };
 
         col.toggle_width(tile_idx, forwards);
-
     }
 
     pub fn expand_column_to_available_width(&mut self) {
@@ -2943,7 +2936,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return;
         }
 
-
         if !counted_non_active_column {
             // Only the active column was fully on-screen (maybe it's the only column), so we're
             // about to set its width to 100% of the working area. Let's do it via
@@ -2979,7 +2971,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let mut col = &mut self.columns[col_idx];
         let is_tabbed = col.display_mode == ColumnDisplay::Tabbed;
 
-
         if is_fullscreen && (col.tiles.len() > 1 && !is_tabbed) {
             // This wasn't the only window in its column; extract it into a separate column.
             self.consume_or_expel_window_right(Some(window));
@@ -3008,7 +2999,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         let mut col = &mut self.columns[col_idx];
         let is_tabbed = col.display_mode == ColumnDisplay::Tabbed;
-
 
         if maximize && (col.tiles.len() > 1 && !is_tabbed) {
             // This wasn't the only window in its column; extract it into a separate column.
@@ -3795,15 +3785,14 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             // Skipped when any column is fullscreen or maximized (those size themselves against
             // the output, not the ribbon), when a client's own min/max width prevents the
             // column from taking its share, and for a degenerate working area.
-            let all_normal = self
-                .columns
-                .iter()
-                .all(|col| col.sizing_mode().is_normal());
+            let all_normal = self.columns.iter().all(|col| col.sizing_mode().is_normal());
             // Sizing is a request, not a command: coverage is a statement about the settled
             // state, so skip while any client still owes a response to its last configure.
-            let all_settled = self.columns.iter().flat_map(|col| &col.tiles).all(|tile| {
-                tile.window().requested_size() == Some(tile.window().size())
-            });
+            let all_settled = self
+                .columns
+                .iter()
+                .flat_map(|col| &col.tiles)
+                .all(|tile| tile.window().requested_size() == Some(tile.window().size()));
             let width_constrained_client = zip(&self.columns, &self.data).any(|(col, data)| {
                 let min = col
                     .tiles
@@ -3818,7 +3807,11 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                     .fold(f64::INFINITY, f64::min);
                 data.width <= min || data.width >= max
             });
-            if all_normal && all_settled && !width_constrained_client && self.working_area.size.w > 0. {
+            if all_normal
+                && all_settled
+                && !width_constrained_client
+                && self.working_area.size.w > 0.
+            {
                 let gaps = self.options.layout.gaps;
                 let covered = self.ribbon_width() + gaps * 2.;
                 let slack = 1. / self.scale + 1e-6;
@@ -3916,7 +3909,6 @@ impl ViewOffset {
             }
         }
     }
-
 }
 
 impl ViewGesture {
@@ -4615,9 +4607,7 @@ impl<W: LayoutElement> Column<W> {
         // insists on being narrower still wins -- it just leaves the ribbon short, which the
         // coverage invariant accounts for.
         let width = match self.plenum_width {
-            Some(PlenumWidth::Floor(floor)) => {
-                f64::max(width, self.resolve_column_width(floor))
-            }
+            Some(PlenumWidth::Floor(floor)) => f64::max(width, self.resolve_column_width(floor)),
             _ => width,
         };
         let width = f64::max(f64::min(width, max_width), min_width);
@@ -5349,7 +5339,6 @@ impl<W: LayoutElement> Column<W> {
                 );
                 found_fixed = true;
             }
-
 
             let requested_size = tile.window().requested_size().unwrap();
             let requested_tile_height =

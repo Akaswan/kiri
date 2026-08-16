@@ -369,6 +369,10 @@ window-rule {
 
 Set the default height for the new window.
 
+> [!NOTE]
+> In Plenum this applies to floating windows only. Tiled windows divide their column height
+> evenly with the rest of the stack, so there is no default height to set.
+
 ```kdl
 // Open the Firefox picture-in-picture window as floating with 480×270 size.
 window-rule {
@@ -1046,7 +1050,8 @@ These values instruct niri to never ask the window to be smaller than the minimu
 
 > [!NOTE]
 > `max-height` will only apply to automatically-sized windows if it is equal to `min-height`.
-> Either set it equal to `min-height`, or change the window height manually after opening it with `set-window-height`.
+> Set it equal to `min-height`. Plenum has no manual window height control -- tiled windows
+> always divide their column height evenly.
 >
 > This is a limitation of niri's window height distribution algorithm.
 

@@ -3914,10 +3914,7 @@ fn plenum_swap_monitor_workspaces_exchanges_both_sides() {
 fn plenum_ribbon_does_not_overflow_below_three_columns() {
     let overflows = |n: usize| {
         let layout = check_ops_with_options(plenum_options_no_stacking(), plenum_ops(n));
-        layout
-            .active_workspace()
-            .unwrap()
-            .ribbon_overflows()
+        layout.active_workspace().unwrap().ribbon_overflows()
     };
 
     // One and two columns cover the working area exactly, so a horizontal swipe has nowhere to

@@ -12,9 +12,7 @@ use super::closing_window::{ClosingWindow, ClosingWindowRenderElement};
 use super::scrolling::ColumnWidth;
 use super::tile::{Tile, TileRenderElement, TileRenderSnapshot};
 use super::workspace::ResolvedSize;
-use super::{
-    ConfigureIntent, LayoutElement, Options, RemovedTile, SizeFrac,
-};
+use super::{ConfigureIntent, LayoutElement, Options, RemovedTile, SizeFrac};
 use crate::animation::{Animation, Clock};
 use crate::layout::RenderLayer;
 use crate::niri_render_elements;

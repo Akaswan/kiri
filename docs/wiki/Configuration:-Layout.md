@@ -21,11 +21,7 @@ layout {
 
     default-column-width { proportion 0.5; }
 
-    preset-window-heights {
-        proportion 0.33333
-        proportion 0.5
-        proportion 0.66667
-    }
+    stack-limit 3
 
     focus-ring {
         // off
@@ -225,29 +221,41 @@ layout {
 > This is a bit [unclearly defined](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/issues/155) in the Wayland protocol, so some clients may misinterpret it.
 > Either way, `default-column-width {}` is most useful for specific windows, in form of a [window rule](./Configuration:-Window-Rules.md#default-column-width) with the same syntax.
 
-### `preset-window-heights`
+### `stack-limit`
 
-<sup>Since: 0.1.9</sup>
+How many windows a column stacks before a new column is started.
 
-Set the heights that the `switch-preset-window-height` action (Mod+Ctrl+Shift+R) toggles between.
-<sup>Since: 25.08</sup> You can use the `switch-preset-window-height-back` action (not bound by default) to toggle in reverse.
+The first two windows always open in their own columns, so the workspace reaches the locked
+half-and-half split. From the third window on, windows stack into the active column until it
+holds `stack-limit` of them; the next window after that starts a new column and the ribbon
+begins to scroll.
 
-`proportion` sets the height as a fraction of the output height, taking gaps into account.
-The default preset heights are <sup>1</sup>&frasl;<sub>3</sub>, <sup>1</sup>&frasl;<sub>2</sub> and <sup>2</sup>&frasl;<sub>3</sub> of the output.
-
-`fixed` sets the height in logical pixels exactly.
+Defaults to 3. Set it to 1 to get one window per column, which is closest to upstream niri's
+behavior.
 
 ```kdl
 layout {
-    // Cycle between 1/3, 1/2, 2/3 of the output, and a fixed 720 logical pixels.
-    preset-window-heights {
-        proportion 0.33333
-        proportion 0.5
-        proportion 0.66667
-        fixed 720
-    }
+    stack-limit 3
 }
 ```
+
+> [!NOTE]
+> Plenum removes `preset-window-heights`. Windows in a column always divide the column height
+> evenly, so there is no per-window height to preset. See [Removed: interactive
+> resize](#removed-interactive-resize).
+
+### Removed: interactive resize
+
+Plenum derives all window geometry from the layout, so the following are gone:
+
+- Pointer drag-to-resize, and the `xdg_toplevel` resize request that drives it.
+- `set-window-height`, `reset-window-height`, `switch-preset-window-height`, and
+  `switch-preset-window-height-back` as window actions. `set-window-height` remains bound, but
+  now only resizes the interactive screenshot selection.
+- `preset-window-heights`.
+
+Column widths are set only by `switch-preset-column-width` (Mod+R), and only from three columns
+up; below that the layout locks them so they cover the working area.
 
 ### `focus-ring` and `border`
 

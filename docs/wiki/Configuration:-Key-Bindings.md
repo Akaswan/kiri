@@ -171,6 +171,15 @@ binds {
 
 ### Actions
 
+> [!NOTE]
+> Plenum adds `shove-left` / `shove-right` (eject the focused window out of its stack into a
+> new column beside it) and `swap-monitor-workspaces` (exchange what two displays are showing).
+>
+> It removes `set-window-height` as a window action along with `reset-window-height`,
+> `switch-preset-window-height` and `switch-preset-window-height-back`: windows in a column
+> always divide its height evenly. `set-window-height` still resizes the interactive screenshot
+> selection.
+
 Every action that you can bind is also available for programmatic invocation via `niri msg action`.
 Run `niri msg action` to get a full list of actions along with their short descriptions.
 

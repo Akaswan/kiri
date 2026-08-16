@@ -24,8 +24,7 @@ use super::scrolling::{
 use super::shadow::Shadow;
 use super::tile::{Tile, TileRenderSnapshot};
 use super::{
-    ActivateWindow, HitType, InsertPosition, LayoutElement, Options,
-    RemovedTile, SizeFrac,
+    ActivateWindow, HitType, InsertPosition, LayoutElement, Options, RemovedTile, SizeFrac,
 };
 use crate::animation::Clock;
 use crate::layout::RenderLayer;

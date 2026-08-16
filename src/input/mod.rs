@@ -2902,36 +2902,37 @@ impl State {
                 let window = mapped.window.clone();
 
                 // Check if we need to start an interactive move.
-                if button == Some(MouseButton::Left) && !pointer.is_grabbed() {
-                    if is_overview_open || mod_down {
-                        let location = pointer.current_location();
+                if button == Some(MouseButton::Left)
+                    && !pointer.is_grabbed()
+                    && (is_overview_open || mod_down)
+                {
+                    let location = pointer.current_location();
 
+                    if !is_overview_open {
+                        self.niri.layout.activate_window(&window);
+                    }
+
+                    let start_data = PointerGrabStartData {
+                        focus: None,
+                        button: button_code,
+                        location,
+                    };
+                    let start_data = AnyStartData::Pointer(start_data);
+                    let icon = CursorIcon::Grabbing;
+                    if let Some(grab) =
+                        MoveGrab::new(self, start_data, window.clone(), false, Some(icon))
+                    {
+                        pointer.set_grab(self, grab, serial, Focus::Clear);
+
+                        // Set the cursor to Grabbing right away for Mod+LMB since it doesn't
+                        // do any other gesture.
+                        //
+                        // In the overview, we click to activate window and close the overview,
+                        // in this case setting the cursor right away would be distracting.
                         if !is_overview_open {
-                            self.niri.layout.activate_window(&window);
-                        }
-
-                        let start_data = PointerGrabStartData {
-                            focus: None,
-                            button: button_code,
-                            location,
-                        };
-                        let start_data = AnyStartData::Pointer(start_data);
-                        let icon = CursorIcon::Grabbing;
-                        if let Some(grab) =
-                            MoveGrab::new(self, start_data, window.clone(), false, Some(icon))
-                        {
-                            pointer.set_grab(self, grab, serial, Focus::Clear);
-
-                            // Set the cursor to Grabbing right away for Mod+LMB since it doesn't
-                            // do any other gesture.
-                            //
-                            // In the overview, we click to activate window and close the overview,
-                            // in this case setting the cursor right away would be distracting.
-                            if !is_overview_open {
-                                self.niri
-                                    .cursor_manager
-                                    .set_cursor_image(CursorImageStatus::Named(icon));
-                            }
+                            self.niri
+                                .cursor_manager
+                                .set_cursor_image(CursorImageStatus::Named(icon));
                         }
                     }
                 }

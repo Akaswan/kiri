@@ -709,7 +709,10 @@ pub enum Action {
     ///
     /// Plenum windows always divide their column height automatically, so this no longer
     /// applies to windows; it remains for resizing the interactive screenshot selection.
-    #[cfg_attr(feature = "clap", clap(about = "Set the height of the screenshot selection"))]
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Set the height of the screenshot selection")
+    )]
     SetWindowHeight {
         /// How to change the height.
         #[cfg_attr(feature = "clap", arg())]

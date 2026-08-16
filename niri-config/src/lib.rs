@@ -1460,6 +1460,7 @@ mod tests {
                 always_center_single_column: false,
                 empty_workspace_above_first: false,
                 default_column_display: Tabbed,
+                stack_limit: 3,
                 gaps: 8.0,
                 struts: Struts {
                     left: FloatOrInt(
@@ -2459,6 +2460,11 @@ mod tests {
         -            natural_scroll: false,
         +            natural_scroll: true,
 
+        -        mod_key: None,
+        +        mod_key: Some(
+        +            Alt,
+        +        ),
+
         -    spawn_at_startup: [],
         +    spawn_at_startup: [
         +        SpawnAtStartup {
@@ -2469,10 +2475,11 @@ mod tests {
         +    ],
 
         -                0.3333333333333333,
-        +                0.33333,
+        -            ),
+        -            Proportion(
 
         -                0.6666666666666666,
-        +                0.66667,
+        +                0.33333,
         "#,
         );
     }
