@@ -1603,6 +1603,18 @@ impl State {
                 // FIXME: granular
                 self.niri.queue_redraw_all();
             }
+            Action::ShoveLeft => {
+                self.niri.layout.shove_horizontal(ScrollDirection::Left);
+                self.maybe_warp_cursor_to_focus();
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
+            Action::ShoveRight => {
+                self.niri.layout.shove_horizontal(ScrollDirection::Right);
+                self.maybe_warp_cursor_to_focus();
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
             Action::ToggleColumnTabbedDisplay => {
                 self.niri.layout.toggle_column_tabbed_display();
                 self.maybe_warp_cursor_to_focus();

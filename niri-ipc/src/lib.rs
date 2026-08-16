@@ -446,6 +446,18 @@ pub enum Action {
     SwapWindowRight {},
     /// Swap focused window with one to the left.
     SwapWindowLeft {},
+    /// Eject the focused window from its stack into a new column to the left.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Eject the focused window into a new column to the left")
+    )]
+    ShoveLeft {},
+    /// Eject the focused window from its stack into a new column to the right.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Eject the focused window into a new column to the right")
+    )]
+    ShoveRight {},
     /// Toggle the focused column between normal and tabbed display.
     ToggleColumnTabbedDisplay {},
     /// Set the display mode of the focused column.

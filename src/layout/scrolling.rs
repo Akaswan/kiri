@@ -2164,6 +2164,54 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         new_col.tiles[0].animate_move_from(offset);
     }
 
+    /// Ejects the focused window from its stack into a new column beside it.
+    ///
+    /// This is the horizontal half of Plenum's shove pair: it takes a window out of a vertical
+    /// stack and gives it its own slot on the ribbon, leaving the rest of the stack to
+    /// redistribute the freed height between them. Focus follows the window.
+    ///
+    /// Does nothing when the window is already alone in its column -- there is nothing to eject
+    /// it from, and moving it sideways is what the move actions are for.
+    pub fn shove_horizontal(&mut self, direction: ScrollDirection) {
+        if self.columns.is_empty() {
+            return;
+        }
+
+        let source_col_idx = self.active_column_idx;
+        let source_column = &self.columns[source_col_idx];
+        if source_column.tiles.len() == 1 {
+            return;
+        }
+
+        let source_tile_idx = source_column.active_tile_idx;
+        let target_col_idx = match direction {
+            ScrollDirection::Left => source_col_idx,
+            ScrollDirection::Right => source_col_idx + 1,
+        };
+
+        let cur_x = self.column_x(source_col_idx);
+        let mut offset = source_column.render_offset();
+        let prev_off = source_column.tile_offset(source_tile_idx);
+
+        let removed =
+            self.remove_tile_by_idx(source_col_idx, source_tile_idx, Transaction::new(), None);
+
+        self.add_tile(
+            Some(target_col_idx),
+            removed.tile,
+            true,
+            removed.width,
+            removed.is_full_width,
+            Some(self.options.animations.window_movement.0),
+        );
+
+        offset.x += cur_x - self.column_x(target_col_idx);
+
+        let new_col = &mut self.columns[target_col_idx];
+        offset += prev_off - new_col.tile_offset(0);
+        new_col.tiles[0].animate_move_from(offset);
+    }
+
     pub fn swap_window_in_direction(&mut self, direction: ScrollDirection) {
         if self.columns.is_empty() {
             return;

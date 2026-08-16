@@ -2216,6 +2216,13 @@ impl<W: LayoutElement> Layout<W> {
         workspace.expel_from_column();
     }
 
+    pub fn shove_horizontal(&mut self, direction: ScrollDirection) {
+        let Some(workspace) = self.active_workspace_mut() else {
+            return;
+        };
+        workspace.shove_horizontal(direction);
+    }
+
     pub fn swap_window_in_direction(&mut self, direction: ScrollDirection) {
         let Some(workspace) = self.active_workspace_mut() else {
             return;

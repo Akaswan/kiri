@@ -487,6 +487,7 @@ enum Op {
     ConsumeWindowIntoColumn,
     ExpelWindowFromColumn,
     SwapWindowInDirection(#[proptest(strategy = "arbitrary_scroll_direction()")] ScrollDirection),
+    ShoveHorizontal(#[proptest(strategy = "arbitrary_scroll_direction()")] ScrollDirection),
     ToggleColumnTabbedDisplay,
     SetColumnDisplay(#[proptest(strategy = "arbitrary_column_display()")] ColumnDisplay),
     CenterColumn,
@@ -1110,6 +1111,7 @@ impl Op {
             Op::ConsumeWindowIntoColumn => layout.consume_into_column(),
             Op::ExpelWindowFromColumn => layout.expel_from_column(),
             Op::SwapWindowInDirection(direction) => layout.swap_window_in_direction(direction),
+            Op::ShoveHorizontal(direction) => layout.shove_horizontal(direction),
             Op::ToggleColumnTabbedDisplay => layout.toggle_column_tabbed_display(),
             Op::SetColumnDisplay(display) => layout.set_column_display(display),
             Op::CenterColumn => layout.center_column(),
@@ -3828,4 +3830,37 @@ fn plenum_stack_limit_is_configurable() {
     };
     let layout = check_ops_with_options(options, plenum_ops(4));
     assert_eq!(column_tile_counts(&layout), vec![1, 2, 1]);
+}
+
+#[test]
+fn plenum_shove_right_ejects_from_the_stack() {
+    // Three windows: one column of 1, one of 2. Shove the focused window out to its own column.
+    let mut ops = plenum_ops(3);
+    ops.push(Op::ShoveHorizontal(ScrollDirection::Right));
+    ops.extend((0..3).map(Op::Communicate));
+    // Tiles animate from their old column, so settle before reading positions.
+    ops.push(Op::CompleteAnimations);
+    let layout = check_ops(ops);
+    assert_eq!(column_tile_counts(&layout), vec![1, 1, 1]);
+}
+
+#[test]
+fn plenum_shove_left_ejects_from_the_stack() {
+    let mut ops = plenum_ops(3);
+    ops.push(Op::ShoveHorizontal(ScrollDirection::Left));
+    ops.extend((0..3).map(Op::Communicate));
+    ops.push(Op::CompleteAnimations);
+    let layout = check_ops(ops);
+    assert_eq!(column_tile_counts(&layout), vec![1, 1, 1]);
+}
+
+#[test]
+fn plenum_shove_does_nothing_for_a_lone_window() {
+    // A window that is already alone in its column has nothing to be ejected from.
+    let mut ops = plenum_ops(2);
+    ops.push(Op::ShoveHorizontal(ScrollDirection::Right));
+    ops.extend((0..2).map(Op::Communicate));
+    ops.push(Op::CompleteAnimations);
+    let layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+    assert_eq!(column_tile_counts(&layout), vec![1, 1]);
 }
