@@ -3453,6 +3453,12 @@ impl<W: LayoutElement> Layout<W> {
         let mut from_this = monitors[this_idx].remove_workspace_by_idx(this_ws_idx);
         let mut from_other = monitors[other_idx].remove_workspace_by_idx(other_ws_idx);
 
+        // Arriving on a new output reruns the sizing machinery, which recenters the view on the
+        // active column. That would change which windows are on screen even though neither
+        // workspace's layout changed, so carry the scroll position across by hand.
+        let view_from_this = from_this.view_offset_snapshot();
+        let view_from_other = from_other.view_offset_snapshot();
+
         // Each workspace now belongs to the display it is moving to, so that a later monitor
         // reconnect restores it there rather than bouncing it back.
         from_this.original_output = OutputId::new(&monitors[other_idx].output);
@@ -3469,9 +3475,15 @@ impl<W: LayoutElement> Layout<W> {
         // Slide the arriving contents in rather than cutting to them. The two monitors pull from
         // opposite vertical edges, so the exchange reads as the workspaces trading places instead
         // of both refreshing in the same direction.
-        for (mon_idx, dir) in [(this_idx, -1.), (other_idx, 1.)] {
+        for (mon_idx, dir, view_offset) in [
+            (this_idx, -1., view_from_other),
+            (other_idx, 1., view_from_this),
+        ] {
             let ws_idx = monitors[mon_idx].active_workspace_idx();
             let ws = &mut monitors[mon_idx].workspaces[ws_idx];
+
+            ws.restore_view_offset(view_offset);
+
             let from_y = ws.view_size().h * dir;
             for tile in ws.tiles_mut() {
                 tile.animate_move_y_from_with_config(from_y, anim_config);

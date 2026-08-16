@@ -377,6 +377,35 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
     }
 
+    /// Where the viewport sits relative to the active column, as a fraction of the working width.
+    ///
+    /// Expressed as a fraction rather than in pixels so that it survives a move to an output of a
+    /// different size or scale. Column widths are proportional, so the same fraction reproduces
+    /// the same arrangement of windows on screen at any size.
+    pub fn view_offset_snapshot(&self) -> f64 {
+        if self.working_area.size.w <= 0. {
+            return 0.;
+        }
+
+        self.view_offset.stationary() / self.working_area.size.w
+    }
+
+    /// Reapplies a view position captured by [`Self::view_offset_snapshot`], cancelling any
+    /// animation towards another one.
+    ///
+    /// Used by the monitor swap, which moves a workspace between outputs: the sizing machinery
+    /// that runs on arrival would otherwise pull the active column into view on its own terms,
+    /// changing which windows are on screen even though the layout itself did not change.
+    pub fn restore_view_offset(&mut self, fraction: f64) {
+        if self.columns.is_empty() {
+            return;
+        }
+
+        let offset = fraction * self.working_area.size.w;
+        let offset = self.clamp_view_offset(self.active_column_idx, offset);
+        self.view_offset = ViewOffset::Static(offset);
+    }
+
     pub fn update_shaders(&mut self) {
         for col in &mut self.columns {
             col.update_shaders();
@@ -544,7 +573,18 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         let working_size = self.working_area.size;
 
-        let width = if let Some(size) = width {
+        // Plenum sizes columns by how many of them there are rather than by the configured
+        // preset, so the *initial* configure has to predict where this window is about to land.
+        // Without this the client paints its first frame at the preset width and then visibly
+        // resizes the moment it maps -- a half-width surface sitting against the left edge of a
+        // full-width slot for a frame or two.
+        let width = if let Some(size) = self.plenum_new_window_width(extra.w) {
+            let mut size = size;
+            if !border.off {
+                size -= border.width * 2.;
+            }
+            max(1, size.floor() as i32)
+        } else if let Some(size) = width {
             let size = match resolve_preset_size(size, &self.options, working_size.w, extra.w) {
                 ResolvedSize::Tile(mut size) => {
                     if !border.off {
@@ -581,6 +621,27 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         };
 
         Size::from((width, max(height.floor() as i32, 1)))
+    }
+
+    /// The tile width a window opened right now would land on under Plenum's sizing rules.
+    ///
+    /// `None` means the rules do not dictate one, and the caller's preset stands: that is the
+    /// three-or-more-columns case, where a new column keeps its own width subject only to the
+    /// ribbon's floor.
+    fn plenum_new_window_width(&self, extra_w: f64) -> Option<f64> {
+        // Stacking into the active column: the window inherits that column's current width.
+        if let Some(idx) = self.stack_target_column() {
+            return self.columns[idx].data.first().map(|data| data.size.w);
+        }
+
+        match Self::width_policy_for(self.columns.len() + 1)? {
+            PlenumWidth::Locked(ColumnWidth::Proportion(prop)) => {
+                let gaps = self.options.layout.gaps;
+                Some((self.working_area.size.w - gaps) * prop - gaps - extra_w)
+            }
+            PlenumWidth::Locked(ColumnWidth::Fixed(width)) => Some(width),
+            PlenumWidth::Floor(_) => None,
+        }
     }
 
     pub fn is_centering_focused_column(&self) -> bool {

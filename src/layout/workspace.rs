@@ -390,6 +390,18 @@ impl<W: LayoutElement> Workspace<W> {
         }
     }
 
+    /// Where the viewport sits, as a fraction of the working width, so that it survives a move to
+    /// an output of a different size.
+    pub fn view_offset_snapshot(&self) -> f64 {
+        self.scrolling.view_offset_snapshot()
+    }
+
+    /// Reapplies a view position captured earlier, so that a workspace moved between outputs keeps
+    /// showing the same windows.
+    pub fn restore_view_offset(&mut self, fraction: f64) {
+        self.scrolling.restore_view_offset(fraction);
+    }
+
     pub fn update_config(&mut self, base_options: Rc<Options>) {
         let scale = self.scale.fractional_scale();
         let options = Rc::new(

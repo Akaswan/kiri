@@ -3911,6 +3911,73 @@ fn plenum_swap_monitor_workspaces_exchanges_both_sides() {
 }
 
 #[test]
+fn plenum_swap_monitor_workspaces_keeps_the_view_where_it_was() {
+    // A workspace that arrives on a new output reruns its sizing machinery, which used to
+    // recenter the view on the active column -- so swapping while scrolled part-way along an
+    // overflowing ribbon silently changed which windows were on screen.
+    let mut ops = vec![Op::AddOutput(1)];
+    for id in 0..4 {
+        ops.push(Op::AddWindow {
+            params: TestWindowParams::new(id),
+        });
+        ops.push(Op::Communicate(id));
+    }
+    // Land somewhere in the middle of the ribbon rather than at either end, and scroll a little
+    // way off the position the layout would pick on its own -- otherwise the natural result and
+    // the preserved one coincide and the test proves nothing.
+    ops.push(Op::FocusColumnLeft);
+    ops.push(Op::CompleteAnimations);
+    ops.push(Op::ViewOffsetGestureBegin {
+        output_idx: 1,
+        workspace_idx: None,
+        is_touchpad: true,
+    });
+    ops.push(Op::ViewOffsetGestureUpdate {
+        delta: 120.,
+        timestamp: Duration::from_millis(10),
+        is_touchpad: true,
+    });
+    ops.push(Op::ViewOffsetGestureEnd {
+        is_touchpad: Some(true),
+    });
+    ops.push(Op::CompleteAnimations);
+    // Deliberately a different scale: with matching outputs the arriving workspace happens to
+    // keep its offset anyway, so only a mismatched pair exercises this.
+    ops.push(Op::AddScaledOutput {
+        id: 2,
+        scale: 2.,
+        layout_config: None,
+    });
+    ops.push(Op::FocusOutput(2));
+    ops.push(Op::AddWindow {
+        params: TestWindowParams::new(4),
+    });
+    ops.push(Op::Communicate(4));
+    ops.push(Op::FocusOutput(1));
+    ops.push(Op::CompleteAnimations);
+
+    let mut layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+
+    let view_offset = |layout: &Layout<TestWindow>, name: &str| -> f64 {
+        let output = layout.outputs().find(|o| o.name() == name).unwrap().clone();
+        let mon = layout.monitor_for_output(&output).unwrap();
+        mon.active_workspace_ref().view_offset_snapshot()
+    };
+
+    let before = view_offset(&layout, "output1");
+    // The ribbon has somewhere to scroll to, otherwise this proves nothing.
+    assert!(before != 0.);
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::SwapMonitorWorkspaces(2), Op::CompleteAnimations],
+    );
+
+    // The workspace is now on output2, showing exactly what it showed before.
+    assert_eq!(view_offset(&layout, "output2"), before);
+}
+
+#[test]
 fn plenum_ribbon_does_not_overflow_below_three_columns() {
     let overflows = |n: usize| {
         let layout = check_ops_with_options(plenum_options_no_stacking(), plenum_ops(n));
