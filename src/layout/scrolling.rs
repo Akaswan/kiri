@@ -785,6 +785,20 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
     }
 
+    /// Whether the ribbon is wider than the working area, and so has somewhere to scroll to.
+    ///
+    /// With Plenum's sizing rules one or two columns cover the working area exactly, so this is
+    /// false until a third column appears. It is what decides whether a horizontal touchpad
+    /// swipe scrolls the ribbon or cycles focus between columns.
+    pub fn ribbon_overflows(&self) -> bool {
+        if self.columns.is_empty() {
+            return false;
+        }
+
+        let gaps = self.options.layout.gaps;
+        self.ribbon_width() + gaps * 2. > self.working_area.size.w + 1e-6
+    }
+
     /// Total width of the ribbon: from the left edge of the first column to the right edge of
     /// the last, gaps between columns included.
     fn ribbon_width(&self) -> f64 {

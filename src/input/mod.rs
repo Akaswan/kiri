@@ -3929,10 +3929,22 @@ impl State {
                         };
 
                         if let Some((output, ws)) = output_ws {
-                            let ws_idx = self.niri.layout.find_workspace_by_id(ws.id()).unwrap().0;
-                            self.niri
-                                .layout
-                                .view_offset_gesture_begin(&output, Some(ws_idx), true);
+                            // With the ribbon covering the working area there is nowhere to
+                            // scroll to, so a horizontal swipe cycles focus between columns
+                            // instead of dragging a view that cannot move.
+                            if !is_overview_open
+                                && !self.niri.layout.ribbon_overflows_on_output(&output)
+                            {
+                                self.niri.gesture_swipe_focus_cumulative = Some(0.);
+                            } else {
+                                let ws_idx =
+                                    self.niri.layout.find_workspace_by_id(ws.id()).unwrap().0;
+                                self.niri.layout.view_offset_gesture_begin(
+                                    &output,
+                                    Some(ws_idx),
+                                    true,
+                                );
+                            }
                         }
                     } else {
                         self.niri
@@ -3941,6 +3953,26 @@ impl State {
                     }
                 }
             }
+        }
+
+        if let Some(acc) = &mut self.niri.gesture_swipe_focus_cumulative {
+            *acc += delta_x;
+
+            // One column per this much travel. Matches the workspace-switch gesture's feel
+            // closely enough that the two axes don't behave very differently.
+            const FOCUS_CYCLE_STEP: f64 = 128.;
+            while *acc >= FOCUS_CYCLE_STEP {
+                *acc -= FOCUS_CYCLE_STEP;
+                self.niri.layout.focus_right();
+            }
+            while *acc <= -FOCUS_CYCLE_STEP {
+                *acc += FOCUS_CYCLE_STEP;
+                self.niri.layout.focus_left();
+            }
+
+            // FIXME: granular
+            self.niri.queue_redraw_all();
+            return;
         }
 
         let timestamp = Duration::from_micros(event.time());
@@ -4001,6 +4033,7 @@ impl State {
 
     fn on_gesture_swipe_end<I: InputBackend>(&mut self, event: I::GestureSwipeEndEvent) {
         self.niri.gesture_swipe_3f_cumulative = None;
+        self.niri.gesture_swipe_focus_cumulative = None;
 
         let mut handled = false;
         let res = self.niri.layout.workspace_switch_gesture_end(Some(true));

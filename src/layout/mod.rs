@@ -3620,6 +3620,13 @@ impl<W: LayoutElement> Layout<W> {
         None
     }
 
+    /// Whether the given output's active workspace has a ribbon wider than its working area.
+    pub fn ribbon_overflows_on_output(&self, output: &Output) -> bool {
+        self.monitor_for_output(output)
+            .map(|mon| mon.active_workspace_ref().ribbon_overflows())
+            .unwrap_or(false)
+    }
+
     pub fn view_offset_gesture_begin(
         &mut self,
         output: &Output,

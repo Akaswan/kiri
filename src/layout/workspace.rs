@@ -1847,6 +1847,10 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.insert_hint_area(position)
     }
 
+    pub fn ribbon_overflows(&self) -> bool {
+        self.scrolling.ribbon_overflows()
+    }
+
     pub fn view_offset_gesture_begin(&mut self, is_touchpad: bool) {
         self.scrolling.view_offset_gesture_begin(is_touchpad);
     }

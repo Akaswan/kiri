@@ -3909,3 +3909,21 @@ fn plenum_swap_monitor_workspaces_exchanges_both_sides() {
     assert_eq!(on_output(&layout, "output1"), vec![1]);
     assert_eq!(on_output(&layout, "output2"), vec![0]);
 }
+
+#[test]
+fn plenum_ribbon_does_not_overflow_below_three_columns() {
+    let overflows = |n: usize| {
+        let layout = check_ops_with_options(plenum_options_no_stacking(), plenum_ops(n));
+        layout
+            .active_workspace()
+            .unwrap()
+            .ribbon_overflows()
+    };
+
+    // One and two columns cover the working area exactly, so a horizontal swipe has nowhere to
+    // scroll and cycles focus instead.
+    assert!(!overflows(1));
+    assert!(!overflows(2));
+    // Three columns at a third each just meet the working area; four overflow it.
+    assert!(overflows(4));
+}
