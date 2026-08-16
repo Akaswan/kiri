@@ -3924,3 +3924,60 @@ fn plenum_ribbon_does_not_overflow_below_three_columns() {
     // Three columns at a third each just meet the working area; four overflow it.
     assert!(overflows(4));
 }
+
+#[test]
+fn plenum_widths_recover_after_columns_come_and_go() {
+    // Build three columns, close back down to one, then grow to three again. The columns must
+    // end up at their own width, not stuck at the full width the single-column case forces.
+    let mut ops = plenum_ops(3);
+    ops.push(Op::CloseWindow(2));
+    ops.push(Op::CloseWindow(1));
+    ops.push(Op::Communicate(0));
+    for id in [3usize, 4] {
+        ops.push(Op::AddWindow {
+            params: TestWindowParams::new(id),
+        });
+        ops.push(Op::Communicate(id));
+    }
+    ops.extend([0usize, 3, 4].map(Op::Communicate));
+    ops.push(Op::CompleteAnimations);
+    let layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+
+    let widths = column_widths(&layout);
+    assert_eq!(widths.len(), 3);
+    for w in &widths {
+        assert!(
+            *w < 1280. - 32.,
+            "columns must not be stuck at full width, got {widths:?}"
+        );
+    }
+}
+
+#[test]
+fn plenum_widths_recover_with_stacking() {
+    // Same shape as the previous test but with stacking on, which is how windows actually
+    // arrive: adding to an existing column leaves the column count unchanged.
+    let mut ops = plenum_ops(5);
+    // Close everything but the first window.
+    for id in 1..5usize {
+        ops.push(Op::CloseWindow(id));
+    }
+    ops.push(Op::Communicate(0));
+    for id in [5usize, 6, 7, 8] {
+        ops.push(Op::AddWindow {
+            params: TestWindowParams::new(id),
+        });
+        ops.push(Op::Communicate(id));
+    }
+    ops.extend([0usize, 5, 6, 7, 8].map(Op::Communicate));
+    ops.push(Op::CompleteAnimations);
+    let layout = check_ops(ops);
+
+    let widths = column_widths(&layout);
+    for w in &widths {
+        assert!(
+            *w < 1280. - 32.,
+            "columns must not be stuck at full width, got {widths:?}"
+        );
+    }
+}
