@@ -862,6 +862,31 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             col.update_tile_sizes(animate);
             self.data[idx].update(col);
         }
+
+        self.settle_view_offset();
+    }
+
+    /// Brings the stored view offset back inside the ribbon bounds.
+    ///
+    /// Clamping on read keeps dead space off the screen, but it is not enough on its own: a
+    /// structural change moves the ribbon's ends without touching the stored offset, leaving the
+    /// stored and rendered positions disagreeing. Every view animation starts from the stored
+    /// one, so the next thing to activate a column -- focus-follows-mouse does it on every hover
+    /// -- makes the view jump to the stale position before animating. Settle it instead, and the
+    /// clamp on read goes back to being the safety net it was meant to be.
+    fn settle_view_offset(&mut self) {
+        let ViewOffset::Static(offset) = self.view_offset else {
+            return;
+        };
+
+        if self.active_column_idx >= self.columns.len() {
+            return;
+        }
+
+        let clamped = self.clamp_view_offset(self.active_column_idx, offset);
+        if clamped != offset {
+            self.view_offset = ViewOffset::Static(clamped);
+        }
     }
 
     /// Whether the ribbon is wider than the working area, and so has somewhere to scroll to.
@@ -985,10 +1010,15 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 gesture.animate_from(-offset_delta, self.clock.clone(), config);
             }
             _ => {
+                // Start from where the view is actually drawn, not from the stored offset. If a
+                // structural change has left the two disagreeing, animating from the stored one
+                // makes the view jump to a position the user never saw before it starts moving.
+                let from = self.clamp_view_offset(idx, self.view_offset.current());
+
                 // FIXME: also compute and use current velocity.
                 self.view_offset = ViewOffset::Animation(Animation::new(
                     self.clock.clone(),
-                    self.view_offset.current(),
+                    from,
                     new_view_offset,
                     0.,
                     config,
@@ -1313,6 +1343,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             self.activate_column_with_anim_config(idx, anim_config);
             self.activate_prev_column_on_removal = prev_offset;
         }
+
+        self.settle_view_offset();
     }
 
     pub fn remove_tile(&mut self, window: &W::Id, transaction: Transaction) -> RemovedTile<W> {
@@ -1419,6 +1451,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             }
         }
 
+        self.settle_view_offset();
+
         tile
     }
 
@@ -1512,6 +1546,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 view_config,
             );
         }
+
+        self.settle_view_offset();
 
         column
     }
@@ -3907,7 +3943,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             {
                 let gaps = self.options.layout.gaps;
                 let covered = self.ribbon_width() + gaps * 2.;
-                let slack = 1. / self.scale + 1e-6;
+                // Two physical pixels: the working area is not pixel-aligned, but each edge of
+                // the ribbon is rounded to the output scale independently, so the two roundings
+                // can each shave off up to one.
+                let slack = 2. / self.scale + 1e-6;
                 assert!(
                     covered + slack >= self.working_area.size.w,
                     "the ribbon ({covered}) must cover the working area ({}); \
@@ -3929,6 +3968,20 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                     assert!(
                         lo - slack <= pos && pos <= hi + slack,
                         "{name} {pos} must stay within the ribbon bounds [{lo}, {hi}]"
+                    );
+                }
+
+                // And the clamp must be a safety net rather than the mechanism: once everything
+                // has settled the stored offset has to be in bounds on its own. If it is not,
+                // the stored offset and the rendered one disagree, and every view animation
+                // starts from the stored value -- so the view jumps the moment anything
+                // activates a column, which is what focus-follows-mouse does on every hover.
+                if let ViewOffset::Static(offset) = &self.view_offset {
+                    let pos = self.column_x(self.active_column_idx) + offset;
+                    assert!(
+                        lo - slack <= pos && pos <= hi + slack,
+                        "the stored view offset ({pos}) must already be within the ribbon \
+                         bounds [{lo}, {hi}] once settled, not merely clamp to them"
                     );
                 }
             }

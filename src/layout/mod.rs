@@ -3428,7 +3428,9 @@ impl<W: LayoutElement> Layout<W> {
     /// Neither the focused monitor nor the pointer moves -- only the contents are exchanged --
     /// so the cursor stays on the physical display it was already on.
     pub fn swap_workspace_with_output(&mut self, other: &Output) -> bool {
-        let anim_config = self.options.animations.workspace_switch.0;
+        // Window movement rather than workspace switch: the motion here is a short nudge, not a
+        // screenful of travel, so it wants the shorter curve.
+        let anim_config = self.options.animations.window_movement.0;
 
         let MonitorSet::Normal {
             monitors,
@@ -3472,9 +3474,14 @@ impl<W: LayoutElement> Layout<W> {
         let other_target = monitors[other_idx].active_workspace_idx();
         monitors[other_idx].insert_workspace(from_this, other_target, true);
 
-        // Slide the arriving contents in rather than cutting to them. The two monitors pull from
-        // opposite vertical edges, so the exchange reads as the workspaces trading places instead
-        // of both refreshing in the same direction.
+        // Mark the exchange rather than cutting to it. This has to stay small: the arriving
+        // windows are the only thing covering the screen, so any motion large enough to read as a
+        // slide is also large enough to expose the wallpaper underneath for the whole animation,
+        // which is the one thing this fork exists to prevent. A short rise plus a fade reads as a
+        // transition without ever uncovering much. The two monitors move in opposite directions,
+        // so the exchange reads as a trade rather than as both sides refreshing the same way.
+        const SWAP_RISE: f64 = 0.04;
+
         for (mon_idx, dir, view_offset) in [
             (this_idx, -1., view_from_other),
             (other_idx, 1., view_from_this),
@@ -3484,9 +3491,10 @@ impl<W: LayoutElement> Layout<W> {
 
             ws.restore_view_offset(view_offset);
 
-            let from_y = ws.view_size().h * dir;
+            let from_y = ws.view_size().h * SWAP_RISE * dir;
             for tile in ws.tiles_mut() {
                 tile.animate_move_y_from_with_config(from_y, anim_config);
+                tile.animate_alpha(0., 1., anim_config);
             }
         }
 
