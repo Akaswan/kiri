@@ -565,6 +565,7 @@ impl ForeignToplevelHandler for State {
                         &requested_output,
                         None,
                         ActivateWindow::Smart,
+                        None,
                     );
                 }
             }

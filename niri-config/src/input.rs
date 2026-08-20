@@ -18,6 +18,13 @@ pub struct Input {
     pub tablet: Tablet,
     pub touch: Touch,
     pub disable_power_key_handling: bool,
+    /// Whether to keep the pointer against an output edge when the space beyond it is empty.
+    ///
+    /// Outputs of different heights, or ones mounted at an offset, leave gaps in the global
+    /// space. By default the pointer crosses a gap by snapping onto the nearest edge of the
+    /// output it was heading for; setting this leaves it stuck against the edge it is at, which
+    /// is what niri does upstream.
+    pub disable_cursor_edge_snapping: bool,
     pub warp_mouse_to_focus: Option<WarpMouseToFocus>,
     pub focus_follows_mouse: Option<FocusFollowsMouse>,
     pub workspace_auto_back_and_forth: bool,
@@ -44,6 +51,8 @@ pub struct InputPart {
     #[knuffel(child)]
     pub disable_power_key_handling: Option<Flag>,
     #[knuffel(child)]
+    pub disable_cursor_edge_snapping: Option<Flag>,
+    #[knuffel(child)]
     pub warp_mouse_to_focus: Option<WarpMouseToFocus>,
     #[knuffel(child)]
     pub focus_follows_mouse: Option<FocusFollowsMouse>,
@@ -61,6 +70,7 @@ impl MergeWith<InputPart> for Input {
             (self, part),
             keyboard,
             disable_power_key_handling,
+            disable_cursor_edge_snapping,
             workspace_auto_back_and_forth,
         );
 

@@ -69,6 +69,12 @@ input {
         // middle-emulation
     }
 
+    // Monitors of different heights leave gaps between the outputs, and the pointer normally
+    // sticks against the edge when a sideways move aims into one. Plenum snaps it onto the
+    // nearest point inside the monitor it was heading for instead; uncomment for the upstream
+    // behavior. Single monitors and aligned ones are unaffected either way.
+    // disable-cursor-edge-snapping
+
     // Uncomment this to make the mouse warp to the center of newly focused windows.
     // warp-mouse-to-focus
 
@@ -424,7 +430,7 @@ binds {
     Mod+K     { focus-window-up; }
     Mod+L     { focus-column-right; }
 
-    // Move the focused window within its stack, or swap it with the adjacent column.
+    // Move the whole column left or right, and the focused window within its stack.
     Mod+Shift+Left  { move-column-left; }
     Mod+Shift+Down  { move-window-down; }
     Mod+Shift+Up    { move-window-up; }
@@ -434,9 +440,16 @@ binds {
     Mod+Shift+K     { move-window-up; }
     Mod+Shift+L     { move-column-right; }
 
-    // Shove: eject the focused window out of its stack into a new column beside it.
-    Mod+Ctrl+H { shove-left; }
-    Mod+Ctrl+L { shove-right; }
+    // Move the focused window itself rather than its column: out of its stack into a column of
+    // its own when it shares one, and the whole column when it is already alone in one.
+    //
+    // `shove-left` / `shove-right` are the strict version of this, ejecting from a stack and
+    // doing nothing at all to a window that is alone. Bind those instead if you never want a
+    // whole column moved by accident.
+    Mod+Ctrl+Left  { move-window-left; }
+    Mod+Ctrl+Right { move-window-right; }
+    Mod+Ctrl+H     { move-window-left; }
+    Mod+Ctrl+L     { move-window-right; }
 
     // Alternative commands that move across workspaces when reaching
     // the first or last window in a column.
@@ -456,21 +469,18 @@ binds {
     Mod+Alt+Up    { focus-monitor-up; }
     Mod+Alt+Right { focus-monitor-right; }
 
-    // Swap what the two displays are showing.
-    Mod+S { swap-monitor-workspaces; }
-
-    Mod+Shift+Ctrl+Left  { move-column-to-monitor-left; }
-    Mod+Shift+Ctrl+Down  { move-column-to-monitor-down; }
-    Mod+Shift+Ctrl+Up    { move-column-to-monitor-up; }
-    Mod+Shift+Ctrl+Right { move-column-to-monitor-right; }
+    // Send things to another monitor. The letters move the whole column, the arrows move just
+    // the focused window -- everywhere else in this file the two are synonyms, but there are
+    // only so many modifier combinations left once Mod is Alt, and both of these are worth
+    // having on a key.
     Mod+Shift+Ctrl+H     { move-column-to-monitor-left; }
     Mod+Shift+Ctrl+J     { move-column-to-monitor-down; }
     Mod+Shift+Ctrl+K     { move-column-to-monitor-up; }
     Mod+Shift+Ctrl+L     { move-column-to-monitor-right; }
-
-    // Alternatively, there are commands to move just a single window:
-    // Mod+Shift+Ctrl+Left  { move-window-to-monitor-left; }
-    // ...
+    Mod+Shift+Ctrl+Left  { move-window-to-monitor-left; }
+    Mod+Shift+Ctrl+Down  { move-window-to-monitor-down; }
+    Mod+Shift+Ctrl+Up    { move-window-to-monitor-up; }
+    Mod+Shift+Ctrl+Right { move-window-to-monitor-right; }
 
     // And you can also move a whole workspace to another monitor:
     // Mod+Shift+Ctrl+Left  { move-workspace-to-monitor-left; }
@@ -565,6 +575,13 @@ binds {
     Mod+BracketLeft  { consume-or-expel-window-left; }
     Mod+BracketRight { consume-or-expel-window-right; }
 
+    // Combine the focused window with the column beside it: the window moves into that column
+    // and stacks in. Ribbon order becomes stack order, so a window moving left joins the bottom
+    // and a window moving right joins the top. The inverse of shove, which ejects a window into
+    // a column of its own.
+    Mod+Shift+BracketLeft  { stack-left; }
+    Mod+Shift+BracketRight { stack-right; }
+
     // Consume one window from the right to the bottom of the focused column.
     Mod+Comma  { consume-window-into-column; }
     // Expel the bottom window from the focused column to the right.
@@ -587,6 +604,11 @@ binds {
     // Expand the focused column to space not taken up by other fully visible columns.
     // Makes the column "fill the rest of the space".
     Mod+Ctrl+F { expand-column-to-available-width; }
+
+    // Compress the workspace: every column shrinks to an equal share so the whole workspace is
+    // on screen at once, and stays that way as windows come and go. Press it again to give every
+    // column back the width it had before.
+    Mod+Z { toggle-workspace-compressed; }
 
     Mod+C { center-column; }
 

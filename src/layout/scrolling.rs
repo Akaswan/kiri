@@ -67,6 +67,33 @@ pub struct ScrollingSpace<W: LayoutElement> {
     /// Windows in the closing animation.
     closing_windows: Vec<ClosingWindow>,
 
+    /// Whether the ribbon is compressed to fit the working area.
+    ///
+    /// While set, every column takes an equal share of the working area, so the whole workspace
+    /// is on screen at once no matter how many columns there are. Each column's own width
+    /// preference is left untouched underneath and comes back when the compression lifts.
+    is_compressed: bool,
+
+    /// The arrangement to go back to when compression lifts.
+    ///
+    /// Captured when compression is turned on, so whatever the ribbon looked like before is what
+    /// returns -- not a guess reconstructed from the compressed layout.
+    uncompressed_arrangement: Option<Arrangement<W::Id>>,
+
+    /// The arrangement to return to the next time compression is turned on.
+    ///
+    /// Captured when compression is turned off, so rearranging inside the compressed view is
+    /// kept rather than thrown away and re-derived on the next press.
+    compressed_arrangement: Option<Arrangement<W::Id>>,
+
+    /// Whether a compound operation is midway through, inside [`Self::batched`].
+    ///
+    /// While set, the width policy and the column slides that ordinarily follow every structural
+    /// change are suppressed: the arrangement in between the halves of a compound move is not one
+    /// anybody is meant to see, and animating towards it is what makes those moves look like they
+    /// change their mind. The batch draws the whole thing once at the end instead.
+    is_batching: bool,
+
     /// View size for this space.
     view_size: Size<f64, Logical>,
 
@@ -265,6 +292,53 @@ pub enum ColumnWidth {
     Fixed(f64),
 }
 
+/// How a workspace's windows were arranged, enough of it to put them back.
+///
+/// Compression swaps one arrangement for another, and toggling swaps back. Each side keeps the
+/// arrangement it had when it was last left, so the compressed view and the ordinary one are two
+/// layouts the user maintains separately rather than one layout that gets squashed and unsquashed.
+#[derive(Debug, Clone)]
+struct Arrangement<Id> {
+    columns: Vec<ArrangedColumn<Id>>,
+    active_column_idx: usize,
+}
+
+#[derive(Debug, Clone)]
+struct ArrangedColumn<Id> {
+    /// Windows in the column, top to bottom.
+    windows: Vec<Id>,
+    active_tile_idx: usize,
+    width: ColumnWidth,
+    is_full_width: bool,
+    display_mode: ColumnDisplay,
+}
+
+impl<Id: PartialEq> Arrangement<Id> {
+    fn windows(&self) -> impl Iterator<Item = &Id> {
+        self.columns.iter().flat_map(|col| col.windows.iter())
+    }
+
+    /// Drops windows that are gone. Returns the ids it did not account for, in the order it saw
+    /// them, so the caller can place windows that appeared since.
+    fn retain_existing(&mut self, present: &[Id]) -> Vec<usize> {
+        for col in &mut self.columns {
+            col.windows.retain(|id| present.contains(id));
+            col.active_tile_idx = col.active_tile_idx.min(col.windows.len().saturating_sub(1));
+        }
+        self.columns.retain(|col| !col.windows.is_empty());
+        self.active_column_idx = self
+            .active_column_idx
+            .min(self.columns.len().saturating_sub(1));
+
+        present
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| !self.windows().any(|kept| kept == *id))
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+}
+
 /// Constraint the ribbon's sizing policy places on a column's width.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlenumWidth {
@@ -342,6 +416,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             activate_prev_column_on_removal: None,
             view_offset_to_restore: None,
             closing_windows: Vec::new(),
+            is_compressed: false,
+            uncompressed_arrangement: None,
+            compressed_arrangement: None,
+            is_batching: false,
             view_size,
             working_area,
             parent_area,
@@ -429,6 +507,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         if let ViewOffset::Animation(anim) = &self.view_offset {
             if anim.is_done() {
                 self.view_offset = ViewOffset::Static(anim.to());
+                // The animation was aimed at bounds that may have moved under it while it ran --
+                // columns resize as their clients answer configures. Land inside the bounds that
+                // apply now, not the ones that applied when the animation started.
+                self.settle_view_offset();
             }
         }
 
@@ -647,7 +729,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return self.columns[idx].data.first().map(|data| data.size.w);
         }
 
-        match Self::width_policy_for(self.columns.len() + 1)? {
+        match self.width_policy_for(self.columns.len() + 1)? {
             PlenumWidth::Locked(ColumnWidth::Proportion(prop)) => {
                 let gaps = self.options.layout.gaps;
                 Some((self.working_area.size.w - gaps) * prop - gaps - extra_w)
@@ -833,17 +915,364 @@ impl<W: LayoutElement> ScrollingSpace<W> {
     /// This is what makes the first two cases cover the viewport exactly. Proportions resolve
     /// as `(working_width - gaps) * p - gaps`, so two halves or three thirds add up to the
     /// working area with the gaps in between, leaving no dead space to scroll into.
-    fn width_policy_for(column_count: usize) -> Option<PlenumWidth> {
+    fn width_policy_for(&self, column_count: usize) -> Option<PlenumWidth> {
+        if column_count == 0 {
+            return None;
+        }
+
+        // Compressed: every column takes an equal share, so the ribbon is exactly as wide as the
+        // working area at any column count and there is nothing off screen. An equal share is
+        // what makes this stable as windows come and go -- the share is recomputed from the
+        // count, so nothing has to be renegotiated between the columns.
+        if self.is_compressed {
+            let share = 1. / column_count as f64;
+            return Some(PlenumWidth::Locked(ColumnWidth::Proportion(share)));
+        }
+
         match column_count {
-            0 => None,
             1 => Some(PlenumWidth::Locked(ColumnWidth::Proportion(1.))),
             2 => Some(PlenumWidth::Locked(ColumnWidth::Proportion(0.5))),
             _ => Some(PlenumWidth::Floor(ColumnWidth::Proportion(1. / 3.))),
         }
     }
 
+    /// Whether the ribbon will fit the working area once every client has answered.
+    ///
+    /// Uses the widths the columns are on their way to, so it is true from the moment a
+    /// structural change re-requests them rather than a frame or two later.
+    fn ribbon_will_fit(&self) -> bool {
+        if self.columns.is_empty() {
+            return false;
+        }
+
+        let gaps = self.options.layout.gaps;
+        self.expected_ribbon_width() + gaps * 2. <= self.working_area.size.w + self.coverage_slack()
+    }
+
+    /// Whether the view has nowhere to go: its bounds have collapsed to a single position.
+    ///
+    /// That is the normal state under this layout rather than a corner case -- one column, two
+    /// columns, and every compressed count cover the working area exactly, leaving the view one
+    /// legal position. It matters because upstream's rule for which columns appear to move when
+    /// one of them resizes assumes the view can follow the active column. When it cannot, what
+    /// moves is simply whatever is to the right of the column that changed.
+    fn view_is_pinned(&self) -> bool {
+        matches!(
+            self.view_pos_bounds(self.active_column_idx),
+            Some((lo, hi)) if hi - lo < 1e-6
+        )
+    }
+
+    /// Whether the ribbon is compressed to fit the working area.
+    pub fn is_compressed(&self) -> bool {
+        self.is_compressed
+    }
+
+    /// Switches the workspace between its ordinary arrangement and its compressed one.
+    ///
+    /// The two are separate layouts of the same windows, and each is remembered as it was left.
+    /// Turning compression on stores the ordinary arrangement and restores the compressed one --
+    /// deriving a fresh grid the first time round. Turning it off does the same in reverse.
+    /// Rearranging inside either view therefore sticks: it is that view's arrangement that gets
+    /// stored on the way out of it.
+    pub fn toggle_compressed(&mut self) {
+        if self.columns.is_empty() {
+            self.is_compressed = !self.is_compressed;
+            return;
+        }
+
+        let current = self.arrangement();
+        let present: Vec<W::Id> = current.windows().cloned().collect();
+        self.is_compressed = !self.is_compressed;
+
+        let target = if self.is_compressed {
+            self.uncompressed_arrangement = Some(current);
+            self.compressed_arrangement
+                .take()
+                // Only reuse the stored grid when it is a grid of exactly these windows.
+                // Restoring it against a changed set puts the windows it does not know about
+                // in columns of their own on the end, and four windows in a remembered
+                // two-by-two plus two strays is six columns at a sixth each -- a row, not a
+                // grid, and worse than the shape a fresh derivation would give.
+                .filter(|stored| {
+                    stored.windows().count() == present.len()
+                        && stored.windows().all(|id| present.contains(id))
+                })
+                .unwrap_or_else(|| self.grid_arrangement())
+        } else {
+            self.compressed_arrangement = Some(current);
+            match self.uncompressed_arrangement.take() {
+                Some(arrangement) => arrangement,
+                // Nothing stored, which means compression was already on before this space had
+                // any windows in it. Leave the arrangement alone and just lift the width lock.
+                None => {
+                    self.apply_width_policy(true);
+                    return;
+                }
+            }
+        };
+
+        self.apply_arrangement(target);
+    }
+
+    /// The arrangement the workspace is in right now.
+    fn arrangement(&self) -> Arrangement<W::Id> {
+        Arrangement {
+            columns: self
+                .columns
+                .iter()
+                .map(|col| ArrangedColumn {
+                    windows: col
+                        .tiles
+                        .iter()
+                        .map(|tile| tile.window().id().clone())
+                        .collect(),
+                    active_tile_idx: col.active_tile_idx,
+                    width: col.width,
+                    is_full_width: col.is_full_width,
+                    display_mode: col.display_mode,
+                })
+                .collect(),
+            active_column_idx: self.active_column_idx,
+        }
+    }
+
+    /// Lays the current windows out as a grid that fills the screen.
+    ///
+    /// The leftmost column is the master slot and holds exactly one window, always: two windows
+    /// split the screen, three put one beside a stack of two, four put one beside a stack of
+    /// three. Everything else shares what is left as evenly as it can, with the remainder going
+    /// to the columns on the right.
+    ///
+    /// The column count is the ceiling of the square root of the window count, which stops the
+    /// stack beside the master from growing without bound -- past four windows a second stack
+    /// column opens rather than the one getting taller. So the shape stays roughly square while
+    /// the promise that matters holds: the left-hand window is on its own, which is what makes
+    /// `swap-window-left` promoting into that slot mean anything.
+    fn grid_arrangement(&self) -> Arrangement<W::Id> {
+        let windows: Vec<W::Id> = self
+            .columns
+            .iter()
+            .flat_map(|col| col.tiles.iter())
+            .map(|tile| tile.window().id().clone())
+            .collect();
+        let active = self.active_window().map(|win| win.id().clone());
+
+        let count = windows.len();
+        let column_count = (count as f64).sqrt().ceil() as usize;
+
+        // What the columns past the master have to share between them. There may be none of
+        // either, at one window.
+        let stack_columns = column_count.saturating_sub(1);
+        let stack_windows = count.saturating_sub(1);
+        let base = stack_windows.checked_div(stack_columns).unwrap_or(0);
+        let extra = stack_windows.checked_rem(stack_columns).unwrap_or(0);
+
+        let width = ColumnWidth::Proportion(1. / column_count as f64);
+        let mut rest = windows.into_iter();
+        let mut columns = Vec::with_capacity(column_count);
+        for idx in 0..column_count {
+            // The master takes one; of the rest, the columns on the right take the remainder.
+            let take = if idx == 0 {
+                1
+            } else {
+                base + usize::from(idx + extra >= column_count)
+            };
+            columns.push(ArrangedColumn {
+                windows: rest.by_ref().take(take).collect(),
+                active_tile_idx: 0,
+                width,
+                is_full_width: false,
+                display_mode: self.options.layout.default_column_display,
+            });
+        }
+
+        let mut arrangement = Arrangement {
+            active_column_idx: 0,
+            columns,
+        };
+
+        // Keep the focused window focused, wherever the grid happened to put it.
+        if let Some(active) = active {
+            for (col_idx, col) in arrangement.columns.iter_mut().enumerate() {
+                if let Some(tile_idx) = col.windows.iter().position(|id| *id == active) {
+                    col.active_tile_idx = tile_idx;
+                    arrangement.active_column_idx = col_idx;
+                    break;
+                }
+            }
+        }
+
+        arrangement
+    }
+
+    /// Rebuilds the ribbon to match `arrangement`, animating every window from where it was.
+    ///
+    /// Windows that have appeared since the arrangement was captured are appended in columns of
+    /// their own, and windows that have closed are dropped, so a remembered arrangement stays
+    /// usable across the workspace changing under it.
+    fn apply_arrangement(&mut self, mut arrangement: Arrangement<W::Id>) {
+        let prev_positions: Vec<(W::Id, Point<f64, Logical>)> = self
+            .tiles_with_render_positions()
+            .map(|(tile, pos, _)| (tile.window().id().clone(), pos))
+            .collect();
+
+        // Take every tile out, so the columns can be rebuilt from scratch.
+        let mut loose: Vec<(W::Id, Tile<W>)> = Vec::new();
+        for col in std::mem::take(&mut self.columns) {
+            for tile in col.tiles {
+                loose.push((tile.window().id().clone(), tile));
+            }
+        }
+        self.data.clear();
+
+        let present: Vec<W::Id> = loose.iter().map(|(id, _)| id.clone()).collect();
+        for idx in arrangement.retain_existing(&present) {
+            // A window the arrangement has never seen. Give it a column at the end rather than
+            // guess where it belongs.
+            arrangement.columns.push(ArrangedColumn {
+                windows: vec![present[idx].clone()],
+                active_tile_idx: 0,
+                width: ColumnWidth::Proportion(0.5),
+                is_full_width: false,
+                display_mode: self.options.layout.default_column_display,
+            });
+        }
+
+        fn take<W: LayoutElement>(
+            loose: &mut Vec<(W::Id, Tile<W>)>,
+            id: &W::Id,
+        ) -> Option<Tile<W>> {
+            let idx = loose.iter().position(|(other, _)| other == id)?;
+            Some(loose.remove(idx).1)
+        }
+
+        for col in &arrangement.columns {
+            let mut windows = col.windows.iter();
+            let Some(first) = windows.next().and_then(|id| take(&mut loose, id)) else {
+                continue;
+            };
+
+            let mut column = Column::new_with_tile(
+                first,
+                self.view_size,
+                self.working_area,
+                self.parent_area,
+                self.scale,
+                col.width,
+                col.is_full_width,
+            );
+            column.display_mode = col.display_mode;
+            for tile in windows.filter_map(|id| take(&mut loose, id)) {
+                let idx = column.tiles.len();
+                column.add_tile_at(idx, tile);
+            }
+            column.activate_idx(col.active_tile_idx.min(column.tiles.len() - 1));
+
+            self.data.push(ColumnData::new(&column));
+            self.columns.push(column);
+        }
+
+        self.active_column_idx = arrangement
+            .active_column_idx
+            .min(self.columns.len().saturating_sub(1));
+        self.activate_prev_column_on_removal = None;
+        self.view_offset_to_restore = None;
+
+        // Sizes first: the tiles have to know their new shape before there is any point working
+        // out how far they have to travel to reach it. Animated, because a rearrangement changes
+        // almost every window's size as well as its place -- resizing without it leaves the
+        // windows sliding smoothly between two shapes they snapped into.
+        self.apply_width_policy(true);
+        if !self.columns.is_empty() {
+            let offset =
+                self.compute_new_view_offset_for_column(None, self.active_column_idx, None);
+            self.view_offset =
+                ViewOffset::Static(self.clamp_view_offset(self.active_column_idx, offset));
+        }
+
+        // Now slide each window from wherever it used to be to wherever it ended up.
+        let config = self.options.animations.window_movement.0;
+        for (tile, to) in self.tiles_with_render_positions_mut(false) {
+            let id = tile.window().id().clone();
+            let Some((_, from)) = prev_positions.iter().find(|(other, _)| *other == id) else {
+                continue;
+            };
+            tile.animate_move_from_with_config(*from - to, config);
+        }
+    }
+
+    /// Runs `f` and draws whatever it did as one movement.
+    ///
+    /// Moving a window between columns is a removal followed by an insertion, and under this
+    /// layout each half is a structural change in its own right. A window leaving a column of its
+    /// own takes the column with it, so the count dips and recovers: the width policy resizes
+    /// every column to the intermediate arrangement and back, the view is clamped to a ribbon
+    /// that exists only between the two halves, and each half starts its own slide towards it.
+    /// What should read as one window changing places instead lurches sideways and walks back.
+    ///
+    /// Batching suppresses the in-between. The width policy and the column slides are held off
+    /// while `f` runs, and afterwards every window is animated once, from wherever it was on the
+    /// ribbon before `f` to wherever it ended up. The per-tile animations the operations set up
+    /// themselves are subsumed by this: a tile's render offset is included in both endpoints, so
+    /// whatever it had in flight carries into the single animation rather than fighting it.
+    fn batched<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        // Nested batches belong to the outermost one, which is the whole operation.
+        if self.is_batching {
+            return f(self);
+        }
+
+        // Ribbon coordinates, not screen ones: the view may animate on top of this, and it should
+        // compose with the windows' own movement rather than be counted into it twice.
+        let view_pos = self.view_pos();
+        let prev: Vec<(W::Id, Point<f64, Logical>)> = self
+            .tiles_with_render_positions()
+            .map(|(tile, pos, _)| {
+                (
+                    tile.window().id().clone(),
+                    pos + Point::from((view_pos, 0.)),
+                )
+            })
+            .collect();
+
+        self.is_batching = true;
+        let rv = f(self);
+        self.is_batching = false;
+
+        // Now that the arrangement has stopped moving, resize to it once.
+        self.apply_width_policy(true);
+
+        // Column slides were aimed at the intermediate arrangement. Unlike a tile's own offset,
+        // they are not cancelled out by the animation below, and where they had got to is already
+        // recorded in `prev`, so drop them.
+        for col in &mut self.columns {
+            col.stop_move_animations();
+        }
+
+        let view_pos = self.view_pos();
+        let config = self.options.animations.window_movement.0;
+        for (tile, to) in self.tiles_with_render_positions_mut(false) {
+            let to = to + Point::from((view_pos, 0.));
+            let id = tile.window().id().clone();
+            let Some((_, from)) = prev.iter().find(|(other, _)| *other == id) else {
+                // Opened during the batch, so it has nowhere to come from.
+                continue;
+            };
+            tile.animate_move_from_with_config(*from - to, config);
+        }
+
+        rv
+    }
+
     fn apply_width_policy(&mut self, animate: bool) {
-        let Some(policy) = Self::width_policy_for(self.columns.len()) else {
+        // Mid-batch the column count is passing through an arrangement nobody asked for. Sizing
+        // to it would request widths that are about to be superseded, and animating to them is
+        // the lurch batching exists to remove. The batch applies the policy once at the end.
+        if self.is_batching {
+            return;
+        }
+
+        let Some(policy) = self.width_policy_for(self.columns.len()) else {
             return;
         };
 
@@ -889,6 +1318,37 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
     }
 
+    /// Slides the columns to cover a view that jumped from `from_pos`.
+    ///
+    /// Removing a column shortens the ribbon under a view that was scrolled to the end of it,
+    /// and the clamp then has the view somewhere it was not a moment ago. That correction is
+    /// instant, because the clamp is applied on read -- so the remaining columns appear to
+    /// teleport sideways. Animating the view instead is not an option: the clamp would drag
+    /// every frame of it back to the edge. Move the columns by the same distance the view moved
+    /// and let them animate home, which draws the identical motion while leaving the view where
+    /// the coverage invariant insists it be.
+    fn animate_columns_from_view_pos(&mut self, from_pos: f64, config: niri_config::Animation) {
+        // Mid-batch this is the slide onto the intermediate arrangement -- the whole ribbon
+        // sweeping across the screen only to sweep back when the other half of the operation puts
+        // the column count back. The batch animates the net movement instead.
+        if self.is_batching {
+            return;
+        }
+
+        if self.columns.is_empty() {
+            return;
+        }
+
+        let delta = self.view_pos() - from_pos;
+        if delta.abs() < 1. / self.scale {
+            return;
+        }
+
+        for col in &mut self.columns {
+            col.animate_move_x_from_with_config(delta, config);
+        }
+    }
+
     /// Whether the ribbon is wider than the working area, and so has somewhere to scroll to.
     ///
     /// With Plenum's sizing rules one or two columns cover the working area exactly, so this is
@@ -912,6 +1372,45 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         // column_x() chains a dummy one-past-the-end entry, whose X is the accumulated width of
         // every column plus a trailing gap.
         self.column_x(self.columns.len()) - self.options.layout.gaps
+    }
+
+    /// Width the ribbon is on its way to, once every client has answered its configure.
+    ///
+    /// The measured width lags: a structural change re-requests widths, and until the clients
+    /// respond the columns are still whatever size they were. Anchoring the view to that lagging
+    /// number is what made the whole workspace lurch sideways when a column was added -- the view
+    /// would set off toward a position computed from widths that were about to change, then get
+    /// clamped back when they did. Each tile's expected size is the size it was last asked for,
+    /// and collapses back to its actual size once it has answered, so this equals `ribbon_width`
+    /// whenever nothing is in flight.
+    fn expected_ribbon_width(&self) -> f64 {
+        if self.columns.is_empty() {
+            return 0.;
+        }
+
+        let gaps = self.options.layout.gaps;
+        let mut width = gaps * (self.columns.len() - 1) as f64;
+        for col in &self.columns {
+            let widest = col
+                .tiles
+                .iter()
+                .map(|tile| NotNan::new(tile.tile_expected_or_current_size().w).unwrap())
+                .max()
+                .map(NotNan::into_inner)
+                .unwrap_or(0.);
+            width += widest;
+        }
+
+        width
+    }
+
+    /// How much narrower than the working area the ribbon may legitimately come out.
+    ///
+    /// Tile sizes are floored to whole physical pixels, so a column can land just under its
+    /// share of the width; with N columns that adds up to N pixels. One more covers the working
+    /// area itself not being pixel-aligned. Everything past that is a real coverage failure.
+    fn coverage_slack(&self) -> f64 {
+        (self.columns.len() as f64 + 1.) / self.scale + 1e-6
     }
 
     /// Range of view positions that keep the view inside the ribbon.
@@ -940,14 +1439,40 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let min_pos = -gaps - area.loc.x;
         let max_pos = self.ribbon_width() + gaps - area.size.w - area.loc.x;
 
-        // When the ribbon is narrower than the view there is no scrolling to constrain, and
-        // forcing an alignment here would override centering. Plenum's sizing rules keep the
-        // ribbon at least as wide as the view whenever a workspace is non-empty, so this is a
-        // transient state (a column mid-resize, or a client refusing its configure).
-        if max_pos <= min_pos {
+        // A ribbon that is going to fit has exactly one position, and it has it from the moment
+        // the widths are requested rather than from the moment the clients get round to
+        // answering. Deciding that from the measured width instead would let the view set off
+        // toward a position that stops existing as soon as they do answer, and get yanked back
+        // when it does -- the whole-workspace lurch when a window is added or ejected out of a
+        // stack. Centering is the exception: it deliberately puts the column somewhere other
+        // than against an edge, so it keeps the real geometry.
+        if !self.is_centering_focused_column() && self.ribbon_will_fit() {
+            return Some((min_pos, min_pos));
+        }
+
+        if max_pos < min_pos {
+            // The ribbon came up narrower than the view. Tile sizes round to whole physical
+            // pixels, so a ribbon that covers the view by construction -- three columns at a
+            // third each, say -- can still land a fraction of a pixel short per column. That is
+            // not a licence to scroll anywhere: pin the view to the middle of the slack, which
+            // splits a sub-pixel sliver between the two edges instead of opening a real gap at
+            // one of them.
+            let slack = min_pos - max_pos;
+            if slack <= self.coverage_slack() {
+                let mid = (min_pos + max_pos) / 2.;
+                return Some((mid, mid));
+            }
+
+            // Genuinely narrower than the view: there is no scrolling to constrain, and forcing
+            // an alignment here would override centering. Plenum's sizing rules keep the ribbon
+            // at least as wide as the view whenever a workspace is non-empty, so this is a
+            // transient state (a column mid-resize, or a client refusing its configure).
             return None;
         }
 
+        // Note that `min_pos == max_pos` is the common case, not a degenerate one: one or two
+        // columns cover the working area exactly, leaving exactly one position the view may sit
+        // at. Bailing out on it would leave the two-column layout free to scroll off the ribbon.
         Some((min_pos, max_pos))
     }
 
@@ -1296,7 +1821,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         // by apply_width_policy below -- which reads as the window popping open at half width and
         // growing out of the left edge.
         if column.pending_sizing_mode().is_normal() {
-            let policy = Self::width_policy_for(self.columns.len() + 1);
+            let policy = self.width_policy_for(self.columns.len() + 1);
             if column.plenum_width != policy {
                 column.plenum_width = policy;
                 column.update_tile_sizes(false);
@@ -1477,6 +2002,11 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         column_idx: usize,
         anim_config: Option<niri_config::Animation>,
     ) -> Column<W> {
+        // Where the user is looking right now. Taking the ribbon's last column away can leave
+        // this outside the bounds, and the clamp on read would move the view there with no
+        // animation at all, so the slide back is started from here at the end.
+        let prev_view_pos = self.view_pos();
+
         // Animate movement of the other columns.
         let movement_config = anim_config.unwrap_or(self.options.animations.window_movement.0);
         let offset = self.column_x(column_idx + 1) - self.column_x(column_idx);
@@ -1548,6 +2078,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         self.settle_view_offset();
+        self.animate_columns_from_view_pos(prev_view_pos, view_config);
 
         column
     }
@@ -1584,8 +2115,15 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         // Move other columns in tandem with resizing.
         let ongoing_resize_anim = column.tiles[tile_idx].resize_animation().is_some();
+        // Which side moves depends on what the view is anchored to. Normally the view follows
+        // the active column, so the columns on the far side of the resize from it are the ones
+        // that appear to move. A pinned view cannot follow anything, so what moves is simply
+        // whatever is to the right of the column that resized. Getting this wrong is what made
+        // the first window slide in from the left as it shrank, when its left edge had never
+        // moved.
+        let move_columns_after = self.view_is_pinned() || self.active_column_idx <= col_idx;
         if offset != 0. {
-            if self.active_column_idx <= col_idx {
+            if move_columns_after {
                 for col in &mut self.columns[col_idx + 1..] {
                     // If there's a resize animation on the tile (that may have just started in
                     // column.update_window()), then the apparent size change is smooth with no
@@ -1683,6 +2221,12 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 self.animate_view_offset_to_column_with_config(None, col_idx, None, config);
             }
         }
+
+        // A client responding to a configure moves the end of the ribbon, and it can be any
+        // column's client, not just the active one -- the branch above only looks after the
+        // active column. Without this the stored offset is left pointing outside the new bounds,
+        // and the next thing to activate a column animates from there.
+        self.settle_view_offset();
     }
 
     pub fn scroll_amount_to_activate(&self, window: &W::Id) -> f64 {
@@ -2040,6 +2584,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
     }
 
     pub fn consume_or_expel_window_left(&mut self, window: Option<&W::Id>) {
+        self.batched(|space| space.consume_or_expel_window_left_inner(window));
+    }
+
+    fn consume_or_expel_window_left_inner(&mut self, window: Option<&W::Id>) {
         if self.columns.is_empty() {
             return;
         }
@@ -2148,6 +2696,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
     }
 
     pub fn consume_or_expel_window_right(&mut self, window: Option<&W::Id>) {
+        self.batched(|space| space.consume_or_expel_window_right_inner(window));
+    }
+
+    fn consume_or_expel_window_right_inner(&mut self, window: Option<&W::Id>) {
         if self.columns.is_empty() {
             return;
         }
@@ -2239,7 +2791,15 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
     }
 
+    /// Pulls the top window of the column on the right into the bottom of the focused column.
+    ///
+    /// Upstream's version of merging, and the mirror image of [`Self::stack_into_neighbour`]:
+    /// this one leaves the focus where it is and brings a window to it.
     pub fn consume_into_column(&mut self) {
+        self.batched(|space| space.consume_into_column_inner());
+    }
+
+    fn consume_into_column_inner(&mut self) {
         if self.columns.len() < 2 {
             return;
         }
@@ -2267,7 +2827,80 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         new_tile.animate_move_from(offset);
     }
 
+    /// Moves the focused window into the neighbouring column on `direction`, stacking it in.
+    ///
+    /// The inverse of the shove: that ejects a window into a column of its own, this merges it
+    /// into the column already there. Ribbon order becomes stack order, so a window moving left
+    /// joins the bottom of that column and a window moving right joins the top -- reading the
+    /// result top to bottom gives the order the windows had left to right.
+    ///
+    /// A window alone in its column takes the column with it, which is how two side-by-side
+    /// windows become one stack. Does nothing at the ends of the ribbon: there is no column
+    /// there to merge into, and quietly making one would be the shove, which has its own keys.
+    pub fn stack_into_neighbour(&mut self, direction: ScrollDirection) {
+        self.batched(|space| space.stack_into_neighbour_inner(direction));
+    }
+
+    fn stack_into_neighbour_inner(&mut self, direction: ScrollDirection) {
+        if self.columns.len() < 2 {
+            return;
+        }
+
+        let source_column_idx = self.active_column_idx;
+        let target_column_idx = match direction {
+            ScrollDirection::Left => {
+                if source_column_idx == 0 {
+                    return;
+                }
+                source_column_idx - 1
+            }
+            ScrollDirection::Right => {
+                if source_column_idx + 1 == self.columns.len() {
+                    return;
+                }
+                source_column_idx + 1
+            }
+        };
+
+        // Hold on to the column itself, not its index: a window that was alone takes its column
+        // with it when it leaves, which shifts everything to the right of it along by one.
+        let target_id = self.columns[target_column_idx].id();
+        let source_tile_idx = self.columns[source_column_idx].active_tile_idx;
+
+        let mut offset = self.columns[source_column_idx].render_offset();
+        offset.x += self.column_x(source_column_idx);
+        offset.x -= self.column_x(target_column_idx);
+        let prev_off = self.columns[source_column_idx].tile_offset(source_tile_idx);
+
+        let removed =
+            self.remove_tile_by_idx(source_column_idx, source_tile_idx, Transaction::new(), None);
+
+        let target_column_idx = self
+            .columns
+            .iter()
+            .position(|col| col.id() == target_id)
+            .unwrap();
+        let target_tile_idx = match direction {
+            ScrollDirection::Left => None,
+            ScrollDirection::Right => Some(0),
+        };
+        // Focus follows the window: it is the thing that moved.
+        self.add_tile_to_column(target_column_idx, target_tile_idx, removed.tile, true);
+
+        let target_column = &mut self.columns[target_column_idx];
+        let landed = target_tile_idx.unwrap_or(target_column.tiles.len() - 1);
+        offset += prev_off - target_column.tile_offset(landed);
+        offset -= target_column.render_offset();
+
+        let new_tile = &mut target_column.tiles[landed];
+        new_tile.animate_move_from(offset);
+    }
+
     pub fn expel_from_column(&mut self) {
+        self.batched(|space| space.expel_from_column_inner());
+    }
+
+    fn expel_from_column_inner(&mut self) {
         if self.columns.is_empty() {
             return;
         }
@@ -2314,6 +2947,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
     /// Does nothing when the window is already alone in its column -- there is nothing to eject
     /// it from, and moving it sideways is what the move actions are for.
     pub fn shove_horizontal(&mut self, direction: ScrollDirection) {
+        self.batched(|space| space.shove_horizontal_inner(direction));
+    }
+
+    fn shove_horizontal_inner(&mut self, direction: ScrollDirection) {
         if self.columns.is_empty() {
             return;
         }
@@ -2353,7 +2990,37 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         new_col.tiles[0].animate_move_from(offset);
     }
 
+    /// Moves the focused window one slot in `direction`.
+    ///
+    /// A window that shares its column with others is the odd one out here: moving the column
+    /// would drag its stackmates along with it, which is never what "move this window" means to
+    /// the person pressing the key. Eject it into a column of its own instead, and leave the
+    /// whole-column move for windows that already are their whole column.
+    pub fn move_window_horizontal(&mut self, direction: ScrollDirection) -> bool {
+        self.batched(|space| space.move_window_horizontal_inner(direction))
+    }
+
+    fn move_window_horizontal_inner(&mut self, direction: ScrollDirection) -> bool {
+        if self.columns.is_empty() {
+            return false;
+        }
+
+        if self.columns[self.active_column_idx].tiles.len() > 1 {
+            self.shove_horizontal(direction);
+            return true;
+        }
+
+        match direction {
+            ScrollDirection::Left => self.move_left(),
+            ScrollDirection::Right => self.move_right(),
+        }
+    }
+
     pub fn swap_window_in_direction(&mut self, direction: ScrollDirection) {
+        self.batched(|space| space.swap_window_in_direction_inner(direction));
+    }
+
+    fn swap_window_in_direction_inner(&mut self, direction: ScrollDirection) {
         if self.columns.is_empty() {
             return;
         }
@@ -2930,13 +3597,28 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         None
     }
 
+    /// Picks up a width or sizing-mode change a column made on its own.
+    ///
+    /// Column methods change the column and nothing else, so the ribbon still holds the old
+    /// cached width, and a column that just stopped being fullscreen or maximized has not yet
+    /// been given back its share of the policy. Both of those move the ends of the ribbon, which
+    /// is where the view is anchored, so the view has to be settled against the result.
+    fn refresh_after_column_change(&mut self, idx: usize) {
+        if let Some(col) = self.columns.get(idx) {
+            self.data[idx].update(col);
+        }
+
+        self.apply_width_policy(true);
+    }
+
     pub fn toggle_width(&mut self, forwards: bool) {
         if self.columns.is_empty() {
             return;
         }
 
-        let col = &mut self.columns[self.active_column_idx];
-        col.toggle_width(None, forwards);
+        let idx = self.active_column_idx;
+        self.columns[idx].toggle_width(None, forwards);
+        self.refresh_after_column_change(idx);
     }
 
     pub fn toggle_full_width(&mut self) {
@@ -2944,8 +3626,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return;
         }
 
-        let col = &mut self.columns[self.active_column_idx];
-        col.toggle_full_width();
+        let idx = self.active_column_idx;
+        self.columns[idx].toggle_full_width();
+        self.refresh_after_column_change(idx);
     }
 
     pub fn set_window_width(&mut self, window: Option<&W::Id>, change: SizeChange) {
@@ -2953,21 +3636,23 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return;
         }
 
-        let (col, tile_idx) = if let Some(window) = window {
+        let (col_idx, tile_idx) = if let Some(window) = window {
             self.columns
-                .iter_mut()
-                .find_map(|col| {
+                .iter()
+                .enumerate()
+                .find_map(|(col_idx, col)| {
                     col.tiles
                         .iter()
                         .position(|tile| tile.window().id() == window)
-                        .map(|tile_idx| (col, Some(tile_idx)))
+                        .map(|tile_idx| (col_idx, Some(tile_idx)))
                 })
                 .unwrap()
         } else {
-            (&mut self.columns[self.active_column_idx], None)
+            (self.active_column_idx, None)
         };
 
-        col.set_column_width(change, tile_idx, true);
+        self.columns[col_idx].set_column_width(change, tile_idx, true);
+        self.refresh_after_column_change(col_idx);
     }
 
     pub fn toggle_window_width(&mut self, window: Option<&W::Id>, forwards: bool) {
@@ -2975,21 +3660,23 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return;
         }
 
-        let (col, tile_idx) = if let Some(window) = window {
+        let (col_idx, tile_idx) = if let Some(window) = window {
             self.columns
-                .iter_mut()
-                .find_map(|col| {
+                .iter()
+                .enumerate()
+                .find_map(|(col_idx, col)| {
                     col.tiles
                         .iter()
                         .position(|tile| tile.window().id() == window)
-                        .map(|tile_idx| (col, Some(tile_idx)))
+                        .map(|tile_idx| (col_idx, Some(tile_idx)))
                 })
                 .unwrap()
         } else {
-            (&mut self.columns[self.active_column_idx], None)
+            (self.active_column_idx, None)
         };
 
-        col.toggle_width(tile_idx, forwards);
+        self.columns[col_idx].toggle_width(tile_idx, forwards);
+        self.refresh_after_column_change(col_idx);
     }
 
     pub fn expand_column_to_available_width(&mut self) {
@@ -3112,6 +3799,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         // With place_within_column, the tab indicator changes the column size immediately.
         self.data[col_idx].update(col);
 
+        // A column going fullscreen steps out of the ribbon's sizing policy, and coming back
+        // rejoins it; either way the rest of the ribbon has to be re-shared.
+        self.refresh_after_column_change(col_idx);
+
         true
     }
 
@@ -3140,6 +3831,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         // With place_within_column, the tab indicator changes the column size immediately.
         self.data[col_idx].update(col);
+
+        self.refresh_after_column_change(col_idx);
 
         true
     }
@@ -3943,10 +4636,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             {
                 let gaps = self.options.layout.gaps;
                 let covered = self.ribbon_width() + gaps * 2.;
-                // Two physical pixels: the working area is not pixel-aligned, but each edge of
-                // the ribbon is rounded to the output scale independently, so the two roundings
-                // can each shave off up to one.
-                let slack = 2. / self.scale + 1e-6;
+                let slack = self.coverage_slack();
                 assert!(
                     covered + slack >= self.working_area.size.w,
                     "the ribbon ({covered}) must cover the working area ({}); \
@@ -4427,6 +5117,11 @@ impl<W: LayoutElement> Column<W> {
             from_y_offset,
             self.options.animations.window_movement.0,
         );
+    }
+
+    pub fn stop_move_animations(&mut self) {
+        self.move_x_animation = None;
+        self.move_y_animation = None;
     }
 
     pub fn animate_move_y_from_with_config(

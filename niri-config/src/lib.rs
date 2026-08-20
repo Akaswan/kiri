@@ -1126,6 +1126,7 @@ mod tests {
                     ),
                 },
                 disable_power_key_handling: true,
+                disable_cursor_edge_snapping: false,
                 warp_mouse_to_focus: Some(
                     WarpMouseToFocus {
                         mode: None,

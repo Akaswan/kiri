@@ -301,10 +301,13 @@ fn width_resize_and_cancel_of_column_to_the_left() {
     ];
     check_ops_on_layout(&mut layout, ops);
 
-    // Left window is half-resized at 105 px wide, it's at x=-5 matching the right edge position.
+    // Two columns are a locked ribbon, so the view is pinned to the left edge of the working
+    // area and cannot follow the active column. The left window therefore grows in place and
+    // the column to its right is the one that moves, rather than the left window sliding in
+    // from off-screen to keep the active column where it was.
     assert_snapshot!(format_tiles(&layout), @"
-    200 × 100 at x:-100 y:  0
-    200 × 200 at x:100 y:  0
+    200 × 100 at x:  0 y:  0
+    200 × 200 at x:200 y:  0
     ");
 
     let ops = [

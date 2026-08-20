@@ -497,6 +497,20 @@ pub struct RemovedTile<W: LayoutElement> {
     is_floating: bool,
 }
 
+/// Which edge of an output a window crossed to get there.
+///
+/// Names the side of the *destination* the window comes in over, which is the opposite of the
+/// direction it was sent: a window moved to the monitor on the right arrives from the left. Only
+/// the directional move actions know this; moving to a monitor picked by name or by cycling has
+/// no meaningful direction, and those pass `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrivedFrom {
+    Left,
+    Right,
+    Above,
+    Below,
+}
+
 /// Whether to activate a newly added window.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ActivateWindow {
@@ -1810,7 +1824,7 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        self.move_column_to_output(output, None, true);
+        self.move_column_to_output(output, None, true, Some(ArrivedFrom::Right));
         true
     }
 
@@ -1821,7 +1835,7 @@ impl<W: LayoutElement> Layout<W> {
             }
         }
 
-        self.move_column_to_output(output, None, true);
+        self.move_column_to_output(output, None, true, Some(ArrivedFrom::Left));
         true
     }
 
@@ -2208,11 +2222,32 @@ impl<W: LayoutElement> Layout<W> {
         workspace.consume_into_column();
     }
 
+    pub fn stack_into_neighbour(&mut self, direction: ScrollDirection) {
+        let Some(workspace) = self.active_workspace_mut() else {
+            return;
+        };
+        workspace.stack_into_neighbour(direction);
+    }
+
     pub fn expel_from_column(&mut self) {
         let Some(workspace) = self.active_workspace_mut() else {
             return;
         };
         workspace.expel_from_column();
+    }
+
+    pub fn toggle_workspace_compressed(&mut self) {
+        let Some(workspace) = self.active_workspace_mut() else {
+            return;
+        };
+        workspace.toggle_compressed();
+    }
+
+    pub fn move_window_horizontal(&mut self, direction: ScrollDirection) {
+        let Some(workspace) = self.active_workspace_mut() else {
+            return;
+        };
+        workspace.move_window_horizontal(direction);
     }
 
     pub fn shove_horizontal(&mut self, direction: ScrollDirection) {
@@ -3212,12 +3247,15 @@ impl<W: LayoutElement> Layout<W> {
         output: &Output,
         target_ws_idx: Option<usize>,
         activate: ActivateWindow,
+        arrived_from: Option<ArrivedFrom>,
     ) {
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if window.is_none() || window == Some(move_.tile.window().id()) {
                 return;
             }
         }
+
+        let anim_config = self.options.animations.window_movement.0;
 
         if let MonitorSet::Normal {
             monitors,
@@ -3301,6 +3339,15 @@ impl<W: LayoutElement> Layout<W> {
                 *active_monitor_idx = new_idx;
             }
 
+            // Slide it in over the edge it crossed, rather than having it blink into existence
+            // on the other display with nothing to tie it to the one it left.
+            if let Some(arrived_from) = arrived_from {
+                if let Some(ws_idx) = mon.idx_of_ws(ws_id) {
+                    let ws = &mut mon.workspaces[ws_idx];
+                    animate_arrival_from_monitor(ws, arrived_from, anim_config, |id| id == &window);
+                }
+            }
+
             let mon = &mut monitors[mon_idx];
             if mon.workspace_switch.is_none() {
                 monitors[mon_idx].clean_up_workspaces();
@@ -3313,34 +3360,62 @@ impl<W: LayoutElement> Layout<W> {
         output: &Output,
         target_ws_idx: Option<usize>,
         activate: bool,
+        arrived_from: Option<ArrivedFrom>,
     ) {
-        if let MonitorSet::Normal {
+        let anim_config = self.options.animations.window_movement.0;
+
+        let MonitorSet::Normal {
             monitors,
             active_monitor_idx,
             ..
         } = &mut self.monitor_set
-        {
-            let new_idx = monitors
-                .iter()
-                .position(|mon| &mon.output == output)
-                .unwrap();
+        else {
+            return;
+        };
 
-            let current = &mut monitors[*active_monitor_idx];
-            let ws = current.active_workspace();
+        let new_idx = monitors
+            .iter()
+            .position(|mon| &mon.output == output)
+            .unwrap();
 
-            if ws.floating_is_active() {
-                self.move_to_output(None, output, None, ActivateWindow::Smart);
-                return;
-            }
+        let current = &mut monitors[*active_monitor_idx];
+        let ws = current.active_workspace();
 
-            let Some(column) = ws.remove_active_column() else {
-                return;
-            };
+        if ws.floating_is_active() {
+            self.move_to_output(None, output, None, ActivateWindow::Smart, arrived_from);
+            return;
+        }
 
-            let workspace_idx = target_ws_idx
-                .unwrap_or(monitors[new_idx].active_workspace_idx)
-                .min(monitors[new_idx].workspaces.len() - 1);
-            self.add_column_by_idx(new_idx, workspace_idx, column, activate);
+        let Some(column) = ws.remove_active_column() else {
+            return;
+        };
+
+        // The windows that are about to land on the other output, so the arrival animation can
+        // pick them out from whatever is already on the destination workspace.
+        let arriving: Vec<_> = column
+            .tiles()
+            .map(|(tile, _)| tile.window().id().clone())
+            .collect();
+
+        let workspace_idx = target_ws_idx
+            .unwrap_or(monitors[new_idx].active_workspace_idx)
+            .min(monitors[new_idx].workspaces.len() - 1);
+        // Adding can insert an empty workspace above this one, so hold on to the id rather than
+        // the index.
+        let ws_id = monitors[new_idx].workspaces[workspace_idx].id();
+        self.add_column_by_idx(new_idx, workspace_idx, column, activate);
+
+        let Some(arrived_from) = arrived_from else {
+            return;
+        };
+
+        let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set else {
+            return;
+        };
+        let mon = &mut monitors[new_idx];
+        if let Some(ws_idx) = mon.idx_of_ws(ws_id) {
+            let ws = &mut mon.workspaces[ws_idx];
+            animate_arrival_from_monitor(ws, arrived_from, anim_config, |id| arriving.contains(id));
         }
     }
 
@@ -3417,88 +3492,6 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         activate
-    }
-
-    /// Exchanges the active workspace of the focused monitor with that of `other`.
-    ///
-    /// Unlike `move_workspace_to_output`, which is one-directional and leaves the destination's
-    /// own workspace where it was, this moves both: each monitor ends up showing the other's
-    /// column and stack structure, resized against its own working area.
-    ///
-    /// Neither the focused monitor nor the pointer moves -- only the contents are exchanged --
-    /// so the cursor stays on the physical display it was already on.
-    pub fn swap_workspace_with_output(&mut self, other: &Output) -> bool {
-        // Window movement rather than workspace switch: the motion here is a short nudge, not a
-        // screenful of travel, so it wants the shorter curve.
-        let anim_config = self.options.animations.window_movement.0;
-
-        let MonitorSet::Normal {
-            monitors,
-            active_monitor_idx,
-            ..
-        } = &mut self.monitor_set
-        else {
-            return false;
-        };
-
-        let this_idx = *active_monitor_idx;
-        let Some(other_idx) = monitors.iter().position(|mon| mon.output == *other) else {
-            return false;
-        };
-        if this_idx == other_idx {
-            return false;
-        }
-
-        let this_ws_idx = monitors[this_idx].active_workspace_idx();
-        let other_ws_idx = monitors[other_idx].active_workspace_idx();
-
-        let mut from_this = monitors[this_idx].remove_workspace_by_idx(this_ws_idx);
-        let mut from_other = monitors[other_idx].remove_workspace_by_idx(other_ws_idx);
-
-        // Arriving on a new output reruns the sizing machinery, which recenters the view on the
-        // active column. That would change which windows are on screen even though neither
-        // workspace's layout changed, so carry the scroll position across by hand.
-        let view_from_this = from_this.view_offset_snapshot();
-        let view_from_other = from_other.view_offset_snapshot();
-
-        // Each workspace now belongs to the display it is moving to, so that a later monitor
-        // reconnect restores it there rather than bouncing it back.
-        from_this.original_output = OutputId::new(&monitors[other_idx].output);
-        from_other.original_output = OutputId::new(&monitors[this_idx].output);
-
-        // Removal can shift the active index (and can insert a spare empty workspace), so read
-        // it back rather than reusing the index captured above.
-        let this_target = monitors[this_idx].active_workspace_idx();
-        monitors[this_idx].insert_workspace(from_other, this_target, true);
-
-        let other_target = monitors[other_idx].active_workspace_idx();
-        monitors[other_idx].insert_workspace(from_this, other_target, true);
-
-        // Mark the exchange rather than cutting to it. This has to stay small: the arriving
-        // windows are the only thing covering the screen, so any motion large enough to read as a
-        // slide is also large enough to expose the wallpaper underneath for the whole animation,
-        // which is the one thing this fork exists to prevent. A short rise plus a fade reads as a
-        // transition without ever uncovering much. The two monitors move in opposite directions,
-        // so the exchange reads as a trade rather than as both sides refreshing the same way.
-        const SWAP_RISE: f64 = 0.04;
-
-        for (mon_idx, dir, view_offset) in [
-            (this_idx, -1., view_from_other),
-            (other_idx, 1., view_from_this),
-        ] {
-            let ws_idx = monitors[mon_idx].active_workspace_idx();
-            let ws = &mut monitors[mon_idx].workspaces[ws_idx];
-
-            ws.restore_view_offset(view_offset);
-
-            let from_y = ws.view_size().h * SWAP_RISE * dir;
-            for tile in ws.tiles_mut() {
-                tile.animate_move_y_from_with_config(from_y, anim_config);
-                tile.animate_alpha(0., 1., anim_config);
-            }
-        }
-
-        true
     }
 
     pub fn set_fullscreen(&mut self, id: &W::Id, is_fullscreen: bool) {
@@ -4932,6 +4925,34 @@ impl<W: LayoutElement> Layout<W> {
 impl<W: LayoutElement> Default for MonitorSet<W> {
     fn default() -> Self {
         Self::NoOutputs { workspaces: vec![] }
+    }
+}
+
+/// Plays the "just arrived from another monitor" animation on the tiles `want` selects.
+///
+/// The window slides in from the edge it crossed: it is gone from the display it left, and
+/// travels onto this one from the side that display is on. `from` is the side of *this* output
+/// the window came in over, so a window sent to the monitor on the right enters from the left.
+fn animate_arrival_from_monitor<W: LayoutElement>(
+    ws: &mut Workspace<W>,
+    from: ArrivedFrom,
+    config: niri_config::Animation,
+    mut want: impl FnMut(&W::Id) -> bool,
+) {
+    let size = ws.view_size();
+    let offset = match from {
+        ArrivedFrom::Left => Point::from((-size.w, 0.)),
+        ArrivedFrom::Right => Point::from((size.w, 0.)),
+        ArrivedFrom::Above => Point::from((0., -size.h)),
+        ArrivedFrom::Below => Point::from((0., size.h)),
+    };
+
+    for tile in ws.tiles_mut() {
+        if !want(tile.window().id()) {
+            continue;
+        }
+
+        tile.animate_move_from_with_config(offset, config);
     }
 }
 

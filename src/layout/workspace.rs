@@ -1127,11 +1127,42 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.consume_into_column();
     }
 
+    pub fn stack_into_neighbour(&mut self, direction: ScrollDirection) {
+        if self.floating_is_active.get() {
+            return;
+        }
+        self.scrolling.stack_into_neighbour(direction);
+    }
+
     pub fn expel_from_column(&mut self) {
         if self.floating_is_active.get() {
             return;
         }
         self.scrolling.expel_from_column();
+    }
+
+    /// Compresses the scrolling ribbon to fit the screen, or restores the widths from before.
+    ///
+    /// Floating windows are unaffected: they are already placed by hand, and the compression is
+    /// about what the ribbon does with the width it is given.
+    pub fn toggle_compressed(&mut self) {
+        self.scrolling.toggle_compressed();
+    }
+
+    pub fn is_compressed(&self) -> bool {
+        self.scrolling.is_compressed()
+    }
+
+    pub fn move_window_horizontal(&mut self, direction: ScrollDirection) -> bool {
+        if self.floating_is_active.get() {
+            match direction {
+                ScrollDirection::Left => self.floating.move_left(),
+                ScrollDirection::Right => self.floating.move_right(),
+            }
+            true
+        } else {
+            self.scrolling.move_window_horizontal(direction)
+        }
     }
 
     pub fn shove_horizontal(&mut self, direction: ScrollDirection) {

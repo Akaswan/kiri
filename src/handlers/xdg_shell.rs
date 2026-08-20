@@ -37,7 +37,7 @@ use tracing::field::Empty;
 
 use crate::input::move_grab::MoveGrab;
 use crate::input::AnyStartData;
-use crate::layout::ActivateWindow;
+use crate::layout::{ActivateWindow, LayoutElement};
 use crate::niri::{CastTarget, PopupGrabState, State};
 use crate::utils::transaction::Transaction;
 use crate::utils::{
@@ -573,6 +573,7 @@ impl XdgShellHandler for State {
                         &requested_output,
                         None,
                         ActivateWindow::Smart,
+                        None,
                     );
                 }
             }
@@ -846,6 +847,25 @@ impl XdgShellHandler for State {
         let Some(parent) = toplevel.parent() else {
             return;
         };
+
+        // A toplevel that gains a parent is a dialog, and dialogs float. Plenty of them only say
+        // so after they map -- GTK sets transient-for late, and portal dialogs (file pickers,
+        // authentication prompts) get their parent through xdg-foreign from another process
+        // entirely -- so the check at open time cannot catch them. Left tiled, such a window
+        // stacks into the focused column and splits it in half, which is not what a dialog is.
+        let surface = toplevel.wl_surface().clone();
+        if let Some((mapped, output)) = self.niri.layout.find_window_and_output(&surface) {
+            // An explicit `open-floating false` rule is the user overriding exactly this, so
+            // leave those alone.
+            if !mapped.is_floating() && mapped.rules().open_floating != Some(false) {
+                let window = mapped.window.clone();
+                let output = output.cloned();
+                self.niri.layout.set_window_floating(Some(&window), true);
+                if let Some(output) = output {
+                    self.niri.queue_redraw(&output);
+                }
+            }
+        }
 
         if let Some((mapped, output)) = self.niri.layout.find_window_and_output_mut(&parent) {
             let output = output.cloned();

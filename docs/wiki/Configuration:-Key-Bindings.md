@@ -173,7 +173,14 @@ binds {
 
 > [!NOTE]
 > Plenum adds `shove-left` / `shove-right` (eject the focused window out of its stack into a
-> new column beside it) and `swap-monitor-workspaces` (exchange what two displays are showing).
+> new column beside it), `move-window-left` / `move-window-right` (move the focused window one
+> slot over -- out of its stack if it shares a column, the whole column if it does not), and
+> `toggle-workspace-compressed` (switch the workspace between a grid layout that always fits on
+> screen and its ordinary one, remembering both). It also adds
+> `stack-left` / `stack-right`, which move the focused window into the column already beside it
+> instead of ejecting it into one of its own -- the inverse of `shove-left` / `shove-right`, and
+> the mirror image of upstream's `consume-window-into-column`, which brings a window to the
+> focused column and leaves focus where it is.
 >
 > It removes `set-window-height` as a window action along with `reset-window-height`,
 > `switch-preset-window-height` and `switch-preset-window-height-back`: windows in a column

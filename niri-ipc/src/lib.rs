@@ -406,6 +406,16 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg())]
         index: usize,
     },
+    /// Move the focused window one slot to the left.
+    ///
+    /// A window that shares its column with others leaves the stack into a column of its own;
+    /// a window that is alone in its column moves that column instead.
+    MoveWindowLeft {},
+    /// Move the focused window one slot to the right.
+    ///
+    /// A window that shares its column with others leaves the stack into a column of its own;
+    /// a window that is alone in its column moves that column instead.
+    MoveWindowRight {},
     /// Move the focused window down in a column.
     MoveWindowDown {},
     /// Move the focused window up in a column.
@@ -439,7 +449,22 @@ pub enum Action {
         id: Option<u64>,
     },
     /// Consume the window to the right into the focused column.
+    ///
+    /// The mirror image of `StackRight`: this pulls a window to the focused column and leaves
+    /// the focus where it is, rather than moving the focused window away.
     ConsumeWindowIntoColumn {},
+    /// Move the focused window into the column on the left, stacking it in at the bottom.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Stack the focused window into the column on the left")
+    )]
+    StackLeft {},
+    /// Move the focused window into the column on the right, stacking it in at the top.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Stack the focused window into the column on the right")
+    )]
+    StackRight {},
     /// Expel the bottom window from the focused column.
     ExpelWindowFromColumn {},
     /// Swap focused window with one to the right.
@@ -458,6 +483,16 @@ pub enum Action {
         clap(about = "Eject the focused window into a new column to the right")
     )]
     ShoveRight {},
+    /// Compress the workspace so every column fits on screen at once, or undo it.
+    ///
+    /// While compressed, the columns split the working area evenly and keep doing so as windows
+    /// come and go, so nothing scrolls off screen on its own. Undoing it gives every column the
+    /// width it had before.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Fit every column of the workspace on screen, or undo it")
+    )]
+    ToggleWorkspaceCompressed {},
     /// Toggle the focused column between normal and tabbed display.
     ToggleColumnTabbedDisplay {},
     /// Set the display mode of the focused column.
@@ -764,12 +799,6 @@ pub enum Action {
     },
     /// Show the hotkey overlay.
     ShowHotkeyOverlay {},
-    /// Swap the active workspaces of the focused monitor and the next one.
-    #[cfg_attr(
-        feature = "clap",
-        clap(about = "Swap the active workspaces of two monitors")
-    )]
-    SwapMonitorWorkspaces {},
     /// Move the focused workspace to the monitor to the left.
     MoveWorkspaceToMonitorLeft {},
     /// Move the focused workspace to the monitor to the right.

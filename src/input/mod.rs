@@ -47,7 +47,7 @@ use self::spatial_movement_grab::SpatialMovementGrab;
 #[cfg(feature = "dbus")]
 use crate::dbus::freedesktop_a11y::KbMonBlock;
 use crate::layout::scrolling::ScrollDirection;
-use crate::layout::{ActivateWindow, LayoutElement as _};
+use crate::layout::{ActivateWindow, ArrivedFrom, LayoutElement as _};
 use crate::niri::{CastTarget, PointerVisibility, State};
 use crate::ui::mru::{WindowMru, WindowMruUi};
 use crate::ui::screenshot_ui::ScreenshotUi;
@@ -1345,7 +1345,7 @@ impl State {
                     if let Some(output) = output {
                         self.niri
                             .layout
-                            .move_to_output(None, &output, Some(index), activate);
+                            .move_to_output(None, &output, Some(index), activate, None);
 
                         if focus {
                             if !self.maybe_warp_cursor_to_focus_centered() {
@@ -1392,6 +1392,7 @@ impl State {
                                 &output,
                                 Some(index),
                                 activate,
+                                None,
                             );
 
                             // If the active output changed (window was moved and focused).
@@ -1445,7 +1446,7 @@ impl State {
                     if let Some(output) = output {
                         self.niri
                             .layout
-                            .move_column_to_output(&output, Some(index), focus);
+                            .move_column_to_output(&output, Some(index), focus, None);
                         if focus && !self.maybe_warp_cursor_to_focus_centered() {
                             self.move_cursor_to_output(&output);
                         }
@@ -1574,6 +1575,20 @@ impl State {
             Action::UnsetWorkSpaceNameByRef(reference) => {
                 self.niri.layout.unset_workspace_name(Some(reference));
             }
+            Action::StackLeft => {
+                self.niri.layout.stack_into_neighbour(ScrollDirection::Left);
+                self.maybe_warp_cursor_to_focus();
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
+            Action::StackRight => {
+                self.niri
+                    .layout
+                    .stack_into_neighbour(ScrollDirection::Right);
+                self.maybe_warp_cursor_to_focus();
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
             Action::ConsumeWindowIntoColumn => {
                 self.niri.layout.consume_into_column();
                 // This does not cause immediate focus or window size change, so warping mouse to
@@ -1603,6 +1618,22 @@ impl State {
                 // FIXME: granular
                 self.niri.queue_redraw_all();
             }
+            Action::MoveWindowLeft => {
+                self.niri
+                    .layout
+                    .move_window_horizontal(ScrollDirection::Left);
+                self.maybe_warp_cursor_to_focus();
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
+            Action::MoveWindowRight => {
+                self.niri
+                    .layout
+                    .move_window_horizontal(ScrollDirection::Right);
+                self.maybe_warp_cursor_to_focus();
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
             Action::ShoveLeft => {
                 self.niri.layout.shove_horizontal(ScrollDirection::Left);
                 self.maybe_warp_cursor_to_focus();
@@ -1612,6 +1643,11 @@ impl State {
             Action::ShoveRight => {
                 self.niri.layout.shove_horizontal(ScrollDirection::Right);
                 self.maybe_warp_cursor_to_focus();
+                // FIXME: granular
+                self.niri.queue_redraw_all();
+            }
+            Action::ToggleWorkspaceCompressed => {
+                self.niri.layout.toggle_workspace_compressed();
                 // FIXME: granular
                 self.niri.queue_redraw_all();
             }
@@ -1767,9 +1803,13 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_left() {
-                    self.niri
-                        .layout
-                        .move_to_output(None, &output, None, ActivateWindow::Smart);
+                    self.niri.layout.move_to_output(
+                        None,
+                        &output,
+                        None,
+                        ActivateWindow::Smart,
+                        Some(ArrivedFrom::Right),
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1783,9 +1823,13 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_right() {
-                    self.niri
-                        .layout
-                        .move_to_output(None, &output, None, ActivateWindow::Smart);
+                    self.niri.layout.move_to_output(
+                        None,
+                        &output,
+                        None,
+                        ActivateWindow::Smart,
+                        Some(ArrivedFrom::Left),
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1799,9 +1843,13 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_down() {
-                    self.niri
-                        .layout
-                        .move_to_output(None, &output, None, ActivateWindow::Smart);
+                    self.niri.layout.move_to_output(
+                        None,
+                        &output,
+                        None,
+                        ActivateWindow::Smart,
+                        Some(ArrivedFrom::Above),
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1815,9 +1863,13 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_up() {
-                    self.niri
-                        .layout
-                        .move_to_output(None, &output, None, ActivateWindow::Smart);
+                    self.niri.layout.move_to_output(
+                        None,
+                        &output,
+                        None,
+                        ActivateWindow::Smart,
+                        Some(ArrivedFrom::Below),
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1831,9 +1883,13 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_previous() {
-                    self.niri
-                        .layout
-                        .move_to_output(None, &output, None, ActivateWindow::Smart);
+                    self.niri.layout.move_to_output(
+                        None,
+                        &output,
+                        None,
+                        ActivateWindow::Smart,
+                        None,
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1847,9 +1903,13 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_next() {
-                    self.niri
-                        .layout
-                        .move_to_output(None, &output, None, ActivateWindow::Smart);
+                    self.niri.layout.move_to_output(
+                        None,
+                        &output,
+                        None,
+                        ActivateWindow::Smart,
+                        None,
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1862,9 +1922,13 @@ impl State {
                         self.move_cursor_to_output(&output);
                         self.niri.screenshot_ui.move_to_output(output);
                     } else {
-                        self.niri
-                            .layout
-                            .move_to_output(None, &output, None, ActivateWindow::Smart);
+                        self.niri.layout.move_to_output(
+                            None,
+                            &output,
+                            None,
+                            ActivateWindow::Smart,
+                            None,
+                        );
                         self.niri.layout.focus_output(&output);
                         if !self.maybe_warp_cursor_to_focus_centered() {
                             self.move_cursor_to_output(&output);
@@ -1889,6 +1953,7 @@ impl State {
                             &output,
                             None,
                             ActivateWindow::Smart,
+                            None,
                         );
 
                         // If the active output changed (window was moved and focused).
@@ -1908,7 +1973,12 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_left() {
-                    self.niri.layout.move_column_to_output(&output, None, true);
+                    self.niri.layout.move_column_to_output(
+                        &output,
+                        None,
+                        true,
+                        Some(ArrivedFrom::Right),
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1922,7 +1992,12 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_right() {
-                    self.niri.layout.move_column_to_output(&output, None, true);
+                    self.niri.layout.move_column_to_output(
+                        &output,
+                        None,
+                        true,
+                        Some(ArrivedFrom::Left),
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1936,7 +2011,12 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_down() {
-                    self.niri.layout.move_column_to_output(&output, None, true);
+                    self.niri.layout.move_column_to_output(
+                        &output,
+                        None,
+                        true,
+                        Some(ArrivedFrom::Above),
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1950,7 +2030,12 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_up() {
-                    self.niri.layout.move_column_to_output(&output, None, true);
+                    self.niri.layout.move_column_to_output(
+                        &output,
+                        None,
+                        true,
+                        Some(ArrivedFrom::Below),
+                    );
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1964,7 +2049,9 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_previous() {
-                    self.niri.layout.move_column_to_output(&output, None, true);
+                    self.niri
+                        .layout
+                        .move_column_to_output(&output, None, true, None);
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1978,7 +2065,9 @@ impl State {
                         self.niri.screenshot_ui.move_to_output(target_output);
                     }
                 } else if let Some(output) = self.niri.output_next() {
-                    self.niri.layout.move_column_to_output(&output, None, true);
+                    self.niri
+                        .layout
+                        .move_column_to_output(&output, None, true, None);
                     self.niri.layout.focus_output(&output);
                     if !self.maybe_warp_cursor_to_focus_centered() {
                         self.move_cursor_to_output(&output);
@@ -1991,7 +2080,9 @@ impl State {
                         self.move_cursor_to_output(&output);
                         self.niri.screenshot_ui.move_to_output(output);
                     } else {
-                        self.niri.layout.move_column_to_output(&output, None, true);
+                        self.niri
+                            .layout
+                            .move_column_to_output(&output, None, true, None);
                         self.niri.layout.focus_output(&output);
                         if !self.maybe_warp_cursor_to_focus_centered() {
                             self.move_cursor_to_output(&output);
@@ -2086,15 +2177,6 @@ impl State {
                         self.move_cursor_to_output(&output);
                     }
                 }
-            }
-            Action::SwapMonitorWorkspaces => {
-                if let Some(output) = self.niri.output_next() {
-                    // Deliberately no cursor warp: the swap exchanges what each display shows
-                    // without moving focus, so the pointer stays on its own monitor.
-                    self.niri.layout.swap_workspace_with_output(&output);
-                }
-                // FIXME: granular
-                self.niri.queue_redraw_all();
             }
             Action::MoveWorkspaceToMonitorNext => {
                 if let Some(output) = self.niri.output_next() {
@@ -2413,6 +2495,88 @@ impl State {
         }
     }
 
+    /// Where the pointer should land when a sideways move takes it into a gap between outputs.
+    ///
+    /// Outputs of different heights, or ones mounted at an offset, do not tile the global space
+    /// between them. Run the pointer along the bottom of a tall monitor towards a shorter one
+    /// beside it and the position it asks for is level with nothing at all. Clipping that against
+    /// the output being left -- which is what happens to any position outside every output --
+    /// pins the pointer to the edge until the user finds the rows the neighbour occupies.
+    ///
+    /// Give it the nearest point inside the output the movement was heading for instead: the same
+    /// row where the rows line up, the closest one where they do not. Returns `None` when the
+    /// movement did not leave the current output sideways, when there is no output that way, or
+    /// when the snapping is turned off -- in each of which the caller's clipping is what should
+    /// happen.
+    fn snap_across_output_gap(
+        &self,
+        from: Point<f64, Logical>,
+        to: Point<f64, Logical>,
+    ) -> Option<Point<f64, Logical>> {
+        if self.niri.config.borrow().input.disable_cursor_edge_snapping {
+            return None;
+        }
+
+        let dx = to.x - from.x;
+        if dx == 0. {
+            return None;
+        }
+
+        let current = self.niri.global_space.output_under(from).next()?;
+        let current_geo = self.niri.global_space.output_geometry(current)?.to_f64();
+
+        // The pointer has to have gone off the side of the output it was on. Running along the
+        // bottom edge takes it off the output too -- the row below the last one is on nothing --
+        // but that is the pointer pressing against the floor, not crossing towards a neighbour,
+        // and snapping it sideways there is how it ends up on the wrong monitor. Those are for
+        // the caller to clip.
+        let left_sideways = if dx > 0. {
+            to.x > current_geo.loc.x + current_geo.size.w - 1.
+        } else {
+            to.x < current_geo.loc.x
+        };
+        if !left_sideways {
+            return None;
+        }
+
+        // How far `v` sits outside the pixels spanned by `[lo, hi)`, and zero when within.
+        fn outside_by(lo: f64, hi: f64, v: f64) -> f64 {
+            (lo - v).max(v - (hi - 1.)).max(0.)
+        }
+
+        // The outputs the movement is heading towards: the ones reaching past the edge crossed.
+        let ahead = self.niri.global_space.outputs().filter_map(|output| {
+            let geo = self.niri.global_space.output_geometry(output)?.to_f64();
+            let ahead = if dx > 0. {
+                geo.loc.x + geo.size.w > current_geo.loc.x + current_geo.size.w
+            } else {
+                geo.loc.x < current_geo.loc.x
+            };
+            ahead.then_some(geo)
+        });
+
+        // The nearest of them to where the pointer was trying to get to, horizontally first: a
+        // monitor directly in the way beats one further along that happens to line up better.
+        let target = ahead.min_by(|a, b| {
+            let key = |geo: &Rectangle<f64, Logical>| {
+                (
+                    outside_by(geo.loc.x, geo.loc.x + geo.size.w, to.x),
+                    outside_by(geo.loc.y, geo.loc.y + geo.size.h, to.y),
+                )
+            };
+            let (ax, ay) = key(a);
+            let (bx, by) = key(b);
+            ax.total_cmp(&bx).then(ay.total_cmp(&by))
+        })?;
+
+        // Clamping to the last pixel rather than the boundary keeps the result inside the target,
+        // so the output switch registers on this event rather than the next one.
+        Some(Point::from((
+            to.x.clamp(target.loc.x, target.loc.x + target.size.w - 1.),
+            to.y.clamp(target.loc.y, target.loc.y + target.size.h - 1.),
+        )))
+    }
+
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
         let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
         // Any of the early returns here mean that the pointer is not inside the hot corner.
@@ -2527,7 +2691,10 @@ impl State {
             .is_none()
         {
             // We ended up outside the outputs and need to clip the movement.
-            if let Some(output) = self.niri.global_space.output_under(pos).next() {
+            if let Some(snapped) = self.snap_across_output_gap(pos, new_pos) {
+                // The movement was heading for another output and fell into the gap beside it.
+                new_pos = snapped;
+            } else if let Some(output) = self.niri.global_space.output_under(pos).next() {
                 // The pointer was previously on some output. Clip the movement against its
                 // boundaries.
                 let geom = self.niri.global_space.output_geometry(output).unwrap();

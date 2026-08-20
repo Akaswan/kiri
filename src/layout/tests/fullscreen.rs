@@ -623,7 +623,8 @@ fn removing_only_fullscreen_tile_updates_view_offset() {
     ];
     check_ops_on_layout(&mut layout, ops);
 
-    // View pos should include gap now that the column is no longer fullscreen.
-    // FIXME: currently, removing a tile doesn't cause the view offset to update.
-    assert_snapshot!(layout.active_workspace().unwrap().scrolling().view_pos(), @"0");
+    // View pos should include gap now that the column is no longer fullscreen. Clamping the
+    // view to the ribbon bounds settles this on its own: the column stopped being fullscreen,
+    // so the bounds apply again and pull the view back to the gap.
+    assert_snapshot!(layout.active_workspace().unwrap().scrolling().view_pos(), @"-16");
 }

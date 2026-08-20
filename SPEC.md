@@ -36,6 +36,47 @@ transition, not a continuous system.
 semantics. Real xdg fullscreen changes client behavior (video players, games,
 browsers) and is reserved for an explicit user request.
 
+### Compression
+
+`toggle-workspace-compressed` gives a workspace a second layout of the same
+windows, one that always fits on screen, and switches between the two.
+
+While compressed, every column takes an equal 1/N share, so the ribbon is
+exactly as wide as the working area at any column count. The share is recomputed
+from the count rather than fixed once, so opening, closing and ejecting windows
+all keep the whole workspace on screen instead of pushing part of it off. Nothing
+but the toggle leaves the mode. Because 1/N covers the working area exactly, the
+width toggle is inert while compressed, for the same reason it is inert at one or
+two columns.
+
+**The shape.** Entering compression for the first time arranges the windows into
+a grid. The leftmost column is the master slot and holds exactly one window
+whatever the count: two split the screen, three put one beside a stack of two,
+four put one beside a stack of three. Everything else shares what is left as
+evenly as it can, with the remainder going to the columns on the right.
+
+The column count is the ceiling of the square root of the window count, which
+stops the stack beside the master from growing without bound — past four windows
+a second stack column opens rather than the first one getting taller, so six
+windows are 1/2/3 and nine are 1/4/4. The shape therefore stays roughly square
+while the promise that matters holds: the left-hand window is on its own.
+Promoting a window into that slot and pushing the current occupant back is
+`swap-window-left`.
+
+**The memory.** The two layouts are maintained separately. Turning compression on
+stores the ordinary arrangement and restores the compressed one; turning it off
+does the reverse. Rearranging inside either view sticks, because it is that view's
+arrangement that gets stored on the way out of it — the grid is derived once, not
+on every press.
+
+The stored grid is only reused when it is a grid of exactly the windows that are
+there now. Restoring one against a changed set would put the windows it does not
+know about in columns of their own on the end, and a remembered four-window grid
+plus two newcomers is six columns at a sixth each — a row, not a grid. So any window
+opening or closing in between means the next compression derives a fresh shape.
+The ordinary arrangement has no such fallback and is restored as far as it goes,
+with new windows appended and closed ones dropped.
+
 ---
 
 ## 2. Layout Engine: Multi-Stack Ribbon
@@ -65,13 +106,50 @@ height control, so the vertical dimension satisfies coverage by construction.
 * **Horizontal ejection (`shove-left` / `shove-right`):** extracts the focused
   window from its stack into a new independent column on that side. The source
   column redistributes its remaining windows. Focus follows the window.
+* **Horizontal move (`move-window-left` / `move-window-right`):** moves the
+  focused *window* one slot over. A window that shares its column ejects,
+  exactly as above; a window that is already its whole column moves the
+  column. The forgiving version of the shove, in other words, and the one worth
+  binding if you want a single key that does the obvious thing either way.
+  Moving a whole column stays on `move-column-left` / `move-column-right`.
+* **Stacking (`stack-left` / `stack-right`):** the inverse of the shove. Moves
+  the focused window into the column already beside it rather than ejecting it
+  into one of its own, so one window on the left and three stacked on the right
+  becomes a two-by-two. Ribbon order becomes stack order — a window moving left
+  joins the bottom of that column, a window moving right joins the top — so
+  reading a column top to bottom gives the order its windows had left to right.
+  Focus follows the window, and there is deliberately nothing to merge into at
+  the ends of the ribbon. The inherited `consume-window-into-column` is the
+  mirror image: it brings a window *to* the focused column and leaves focus
+  where it is.
 * **Width toggle:** cycles the active column between 1/2 and 1/3. Active only at
   three or more columns; inert at one or two, where widths are locked.
 
-There is no manual "shove into a stack" counterpart. Windows enter stacks
-automatically via the placement rule above, and niri's inherited
-`consume-window-into-column` and `consume-or-expel-window-left`/`-right` remain
-available for merging by hand.
+Windows enter stacks automatically via the placement rule above; `stack-left` /
+`stack-right` are how you do it by hand, alongside niri's inherited
+`consume-window-into-column` and `consume-or-expel-window-left`/`-right`.
+
+### One Movement Per Operation
+
+Every one of those operations is a removal followed by an insertion, and under
+Plenum's rules each half is a structural change in its own right. A window
+leaving a column of its own takes the column with it, so the count dips and
+recovers: the width policy relays out at the intermediate count and back, the
+view is clamped to a ribbon that exists only between the two halves, and each
+half sets its own columns sliding towards it. Swapping a middle window rightwards
+in a three-column ribbon therefore swept the whole screenful of windows sideways
+and back — the arrangement in between is not one anyone asked to see.
+
+So these operations are *batched*. The width policy and the column slides are
+held off while the operation runs, and afterwards every window is animated once,
+from wherever it was on the ribbon before to wherever it ended up. Ribbon
+coordinates, not screen ones, so a view that scrolls as well composes with the
+movement instead of being counted into it twice.
+
+The same rule covers the compression toggle, which rebuilds the ribbon outright:
+every window animates from its old place to its new one, and the resize that
+comes with the new shape is animated too, rather than snapping while the movement
+glides.
 
 ---
 
@@ -97,14 +175,40 @@ algorithm and nothing else.
 
 * **Centered popups:** floating dialogs, authentication prompts, and file
   pickers bypass layout constraints and center on the active display. Largely
-  covered by existing floating-window behavior plus `open-floating` rules.
-* **Workspace swap:** exchanges the active workspaces of two displays, moving
-  all column and stack structure in both directions. Proportional widths carry
-  over unchanged; any fixed widths convert against the new working area. The
-  pointer stays on its original physical monitor.
+  covered by existing floating-window behavior plus `open-floating` rules, with
+  two additions. A window that is fixed-size along *either* axis floats, not just
+  a fixed-height one: Plenum sizes every tiled window in both dimensions, so such
+  a window has no size the ribbon can give it. And a toplevel that gains a parent
+  *after* mapping floats at that point — GTK sets transient-for late, and portal
+  dialogs get their parent from another process entirely through xdg-foreign, so
+  the check at open time cannot catch either. Left tiled, those stack into the
+  focused column and split it in half.
+* **Cross-monitor moves:** a window or column sent to another monitor slides in
+  over the edge it crossed — gone from the display it left, arriving on the other
+  from the side that display is on. Both are bound: `move-column-to-monitor-*`
+  takes the whole column, `move-window-to-monitor-*` takes just the focused
+  window. Directionless variants (`-previous`, `-next`, and moving to a monitor
+  by name) have no edge to come in over and simply appear.
 
-Note that this is a genuine swap, distinct from niri's existing one-directional
-`move-workspace-to-monitor`.
+* **Cursor edge snapping:** monitors of different heights, or ones mounted at an
+  offset, leave gaps between the outputs. Running the pointer sideways along a
+  part of a tall monitor that its shorter neighbour does not reach asks for a
+  position that is on no output at all, and upstream clips that against the
+  monitor being left — so the pointer sticks to the edge until you find the rows
+  the neighbour occupies. Plenum snaps it across instead, onto the nearest point
+  inside the monitor the movement was heading for: the same row where the rows
+  line up, the closest one where they do not. It applies only when the pointer
+  actually went off the *side* of the monitor it was on — running along the
+  bottom edge also asks for a position that is on nothing, but that is the
+  pointer pressing against the floor rather than crossing towards a neighbour,
+  and is clipped as before. Single monitors and aligned ones are untouched, there
+  being no gap to cross, and `input { disable-cursor-edge-snapping; }` restores
+  the upstream behavior.
+
+An earlier draft had a bidirectional `swap-monitor-workspaces` action here. It is
+gone: exchanging what two displays show is a sequence of
+`move-workspace-to-monitor` and `focus-*` calls that a shell script can drive
+itself, and having both meant two implementations of the same gesture.
 
 ---
 
@@ -151,11 +255,14 @@ Because Mod is Alt, `Mod+Alt+*` is not expressible, so the shove operations use
 | Action | Binding | Purpose |
 | :--- | :--- | :--- |
 | **Focus column / window** | `Mod + H/J/K/L` | Navigate across windows and columns. |
-| **Move window locally** | `Mod + Shift + H/J/K/L` | Reorder within a stack, or swap adjacent columns. |
-| **Shove horizontal (eject)** | `Mod + Ctrl + H` / `Mod + Ctrl + L` | Eject the focused window into a new column. |
+| **Move column / window in stack** | `Mod + Shift + H/J/K/L` | H/L move the whole column; J/K reorder the focused window within its stack. |
+| **Move window across** | `Mod + Ctrl + H` / `Mod + Ctrl + L` | Move the focused window one slot over: out of its stack, or the whole column if it is alone in one. |
 | **Consume / expel** | `Mod + BracketLeft` / `Mod + BracketRight` | Merge a neighbouring window into this stack, or push one out. |
+| **Stack into neighbour** | `Mod + Shift + BracketLeft` / `Mod + Shift + BracketRight` | Move the focused window into the column on that side. |
 | **Toggle column width** | `Mod + R` / `Mod + Shift + R` | Cycle active column between 1/2 and 1/3. |
-| **Swap monitor workspaces** | `Mod + S` | Exchange active workspaces across displays. |
+| **Compress workspace** | `Mod + Z` | Switch between the workspace's grid layout and its ordinary one. |
+| **Send to monitor** | `Mod + Shift + Ctrl + H/J/K/L` | Move the whole column to the next display that way. |
+| **Send window to monitor** | `Mod + Shift + Ctrl + arrows` | Move just the focused window instead. |
 | **Workspace navigation** | `Mod + O` / `Mod + P` | Cycle focused workspace. |
 | **Overview** | `Mod + Grave` | Relocated; `Mod+O` is now workspace navigation. |
 | **Lock screen** | `Mod + Escape` | |
@@ -164,6 +271,16 @@ Because Mod is Alt, `Mod+Alt+*` is not expressible, so the shove operations use
 `Mod+R` is niri's own default for the preset width toggle, so it carries over
 from stock. The original draft's `Mod+Space` was the conventional `switch-layout`
 slot and would have broken multi-layout users.
+
+`shove-left` / `shove-right` are unbound by default. They are the strict form of
+the horizontal move — eject from a stack, do nothing at all to a window that is
+already alone — and are there for anyone who never wants a whole column moved by
+accident.
+
+The send-to-monitor row is the one place in the table where the arrows and the
+letters differ rather than being synonyms. With Mod being Alt there are only four
+modifier combinations to spend, and both "send the column" and "send the window"
+are worth a key.
 
 Optional: remapping Caps Lock to Super via xkb (`caps:super`) would free the
 whole Alt namespace and allow the more conventional Super-based table. Worth

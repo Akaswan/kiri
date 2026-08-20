@@ -102,6 +102,7 @@ input {
     }
 
     // disable-power-key-handling
+    // disable-cursor-edge-snapping
     // warp-mouse-to-focus
     // focus-follows-mouse max-scroll-amount="0%"
     // workspace-auto-back-and-forth
@@ -305,6 +306,25 @@ Set this if you would like to configure the power button elsewhere (i.e. `logind
 ```kdl
 input {
     disable-power-key-handling
+}
+```
+
+#### `disable-cursor-edge-snapping`
+
+Monitors of different heights, or ones mounted at an offset, leave gaps between the outputs.
+Moving the pointer sideways along a part of a tall monitor that its shorter neighbour does not reach means asking for a position that is on no output at all, and the pointer stops dead at the edge until you find the rows the neighbour occupies.
+
+By default this fork snaps the pointer across the gap instead: it lands on the nearest point inside the monitor the movement was heading for, keeping the same row where the rows line up and taking the closest one where they do not.
+Set this flag for niri's upstream behaviour, where the pointer is clipped to the monitor it is on.
+
+Only movement that goes off the *side* of a monitor snaps.
+Running the pointer along the bottom edge also asks for a position that is on no output, but that is the pointer pressing against the floor rather than heading for a neighbour, and it is clipped as usual.
+
+Setups with a single monitor, or with monitors whose edges line up, are unaffected either way -- there is no gap to cross.
+
+```kdl
+input {
+    disable-cursor-edge-snapping
 }
 ```
 

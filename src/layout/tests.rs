@@ -488,7 +488,9 @@ enum Op {
     ExpelWindowFromColumn,
     SwapWindowInDirection(#[proptest(strategy = "arbitrary_scroll_direction()")] ScrollDirection),
     ShoveHorizontal(#[proptest(strategy = "arbitrary_scroll_direction()")] ScrollDirection),
-    SwapMonitorWorkspaces(#[proptest(strategy = "1..=5usize")] usize),
+    StackIntoNeighbour(#[proptest(strategy = "arbitrary_scroll_direction()")] ScrollDirection),
+    MoveWindowHorizontal(#[proptest(strategy = "arbitrary_scroll_direction()")] ScrollDirection),
+    ToggleWorkspaceCompressed,
     ToggleColumnTabbedDisplay,
     SetColumnDisplay(#[proptest(strategy = "arbitrary_column_display()")] ColumnDisplay),
     CenterColumn,
@@ -1113,13 +1115,9 @@ impl Op {
             Op::ExpelWindowFromColumn => layout.expel_from_column(),
             Op::SwapWindowInDirection(direction) => layout.swap_window_in_direction(direction),
             Op::ShoveHorizontal(direction) => layout.shove_horizontal(direction),
-            Op::SwapMonitorWorkspaces(id) => {
-                let name = format!("output{id}");
-                let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
-                    return;
-                };
-                layout.swap_workspace_with_output(&output);
-            }
+            Op::StackIntoNeighbour(direction) => layout.stack_into_neighbour(direction),
+            Op::MoveWindowHorizontal(direction) => layout.move_window_horizontal(direction),
+            Op::ToggleWorkspaceCompressed => layout.toggle_workspace_compressed(),
             Op::ToggleColumnTabbedDisplay => layout.toggle_column_tabbed_display(),
             Op::SetColumnDisplay(display) => layout.set_column_display(display),
             Op::CenterColumn => layout.center_column(),
@@ -1165,6 +1163,7 @@ impl Op {
                     &output,
                     target_ws_idx,
                     ActivateWindow::Smart,
+                    Some(ArrivedFrom::Left),
                 );
             }
             Op::MoveColumnToOutput {
@@ -1177,7 +1176,12 @@ impl Op {
                     return;
                 };
 
-                layout.move_column_to_output(&output, target_ws_idx, activate);
+                layout.move_column_to_output(
+                    &output,
+                    target_ws_idx,
+                    activate,
+                    Some(ArrivedFrom::Left),
+                );
             }
             Op::MoveWorkspaceDown => layout.move_workspace_down(),
             Op::MoveWorkspaceUp => layout.move_workspace_up(),
@@ -3874,47 +3878,10 @@ fn plenum_shove_does_nothing_for_a_lone_window() {
 }
 
 #[test]
-fn plenum_swap_monitor_workspaces_exchanges_both_sides() {
-    // Two outputs, one window on each. After the swap each output shows the other's window.
-    let ops = [
-        Op::AddOutput(1),
-        Op::AddWindow {
-            params: TestWindowParams::new(0),
-        },
-        Op::Communicate(0),
-        Op::AddOutput(2),
-        Op::FocusOutput(2),
-        Op::AddWindow {
-            params: TestWindowParams::new(1),
-        },
-        Op::Communicate(1),
-        Op::FocusOutput(1),
-    ];
-    let mut layout = check_ops(ops);
-
-    let on_output = |layout: &Layout<TestWindow>, name: &str| -> Vec<usize> {
-        let output = layout.outputs().find(|o| o.name() == name).unwrap().clone();
-        let mon = layout.monitor_for_output(&output).unwrap();
-        mon.active_workspace_ref()
-            .windows()
-            .map(|w| w.0.id)
-            .collect()
-    };
-
-    assert_eq!(on_output(&layout, "output1"), vec![0]);
-    assert_eq!(on_output(&layout, "output2"), vec![1]);
-
-    check_ops_on_layout(&mut layout, [Op::SwapMonitorWorkspaces(2)]);
-
-    assert_eq!(on_output(&layout, "output1"), vec![1]);
-    assert_eq!(on_output(&layout, "output2"), vec![0]);
-}
-
-#[test]
-fn plenum_swap_monitor_workspaces_keeps_the_view_where_it_was() {
+fn plenum_moving_a_workspace_to_another_monitor_keeps_the_view_where_it_was() {
     // A workspace that arrives on a new output reruns its sizing machinery, which used to
-    // recenter the view on the active column -- so swapping while scrolled part-way along an
-    // overflowing ribbon silently changed which windows were on screen.
+    // recenter the view on the active column -- so moving one across while scrolled part-way
+    // along an overflowing ribbon silently changed which windows were on screen.
     let mut ops = vec![Op::AddOutput(1)];
     for id in 0..4 {
         ops.push(Op::AddWindow {
@@ -3970,14 +3937,20 @@ fn plenum_swap_monitor_workspaces_keeps_the_view_where_it_was() {
 
     check_ops_on_layout(
         &mut layout,
-        [Op::SwapMonitorWorkspaces(2), Op::CompleteAnimations],
+        [
+            Op::MoveWorkspaceToMonitor {
+                ws_name: None,
+                output_id: 2,
+            },
+            Op::CompleteAnimations,
+        ],
     );
 
     // The workspace is now on output2, showing exactly what it showed before.
     assert_eq!(view_offset(&layout, "output2"), before);
 
     // And it survives the working area changing again afterwards -- a bar mapping on the
-    // destination output, say, which arrives a frame or two after the swap itself.
+    // destination output, say, which arrives a frame or two after the move itself.
     check_ops_on_layout(
         &mut layout,
         [
@@ -4070,4 +4043,658 @@ fn plenum_widths_recover_with_stacking() {
             "columns must not be stuck at full width, got {widths:?}"
         );
     }
+}
+
+/// Left and right edge of the ribbon as it is actually drawn on `output`, in output-local
+/// coordinates.
+fn ribbon_extents(layout: &Layout<TestWindow>, output: &str) -> (f64, f64) {
+    let output = layout
+        .outputs()
+        .find(|o| o.name() == output)
+        .unwrap()
+        .clone();
+    let mon = layout.monitor_for_output(&output).unwrap();
+    let ws = mon.active_workspace_ref();
+    let mut left = f64::INFINITY;
+    let mut right = f64::NEG_INFINITY;
+    for (tile, pos, _) in ws.tiles_with_render_positions() {
+        left = left.min(pos.x);
+        right = right.max(pos.x + tile.tile_size().w);
+    }
+    (left, right)
+}
+
+/// Asserts that the ribbon on `output` spans the working area, with only the outer gap showing
+/// on either side. This is the coverage promise: no part of the viewport is wallpaper.
+///
+/// Tile widths are floored to whole pixels, so a ribbon of N columns can come up N pixels short
+/// of the working area; the view splits that sliver between its two edges. The tolerance here is
+/// the same one `ScrollingSpace::coverage_slack` allows.
+#[track_caller]
+fn assert_ribbon_covers(layout: &Layout<TestWindow>, output: &str, view_w: f64, gaps: f64) {
+    let (left, right) = ribbon_extents(layout, output);
+    let slack = column_widths(layout).len() as f64 + 1.;
+    assert!(
+        (left - gaps).abs() <= slack,
+        "ribbon starts at {left}, expected the outer gap {gaps} (within {slack})"
+    );
+    assert!(
+        (right - (view_w - gaps)).abs() <= slack,
+        "ribbon ends at {right}, expected {} (within {slack})",
+        view_w - gaps
+    );
+}
+
+#[test]
+fn plenum_moving_a_window_between_workspaces_keeps_the_ribbon_on_screen() {
+    // Two workspaces with one window each. Moving one into the other makes two columns, which
+    // under Plenum's rules cover the working area exactly -- so the view has exactly one
+    // position it may sit at, and the clamp has to pick it. It used to bail out on that case as
+    // degenerate, leaving the incoming window alone on one side with wallpaper on the other.
+    for up in [false, true] {
+        let mut ops = vec![
+            Op::AddOutput(1),
+            Op::AddWindow {
+                params: TestWindowParams::new(0),
+            },
+            Op::Communicate(0),
+            Op::FocusWorkspaceDown,
+            Op::AddWindow {
+                params: TestWindowParams::new(1),
+            },
+            Op::Communicate(1),
+            Op::CompleteAnimations,
+        ];
+        if !up {
+            // Go back up and push that window down into the one below instead.
+            ops.push(Op::FocusWorkspaceUp);
+            ops.push(Op::CompleteAnimations);
+        }
+        ops.push(if up {
+            Op::MoveWindowToWorkspaceUp(true)
+        } else {
+            Op::MoveWindowToWorkspaceDown(true)
+        });
+        ops.push(Op::Communicate(0));
+        ops.push(Op::Communicate(1));
+        ops.push(Op::CompleteAnimations);
+
+        let layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+        assert_eq!(column_widths(&layout).len(), 2);
+        assert_ribbon_covers(&layout, "output1", 1280., 16.);
+    }
+}
+
+#[test]
+fn plenum_moving_a_workspace_across_monitors_keeps_the_ribbon_on_screen() {
+    // Same clamp, reached the other way: a workspace arriving on an output of a different size
+    // is re-sized against the new working area, and its columns then cover it exactly.
+    let mut ops = vec![Op::AddOutput(1)];
+    for id in 0..4 {
+        ops.push(Op::AddWindow {
+            params: TestWindowParams::new(id),
+        });
+        ops.push(Op::Communicate(id));
+    }
+    ops.extend((0..4).map(Op::Communicate));
+    ops.push(Op::CompleteAnimations);
+    ops.push(Op::AddScaledOutput {
+        id: 2,
+        scale: 2.,
+        layout_config: None,
+    });
+    ops.push(Op::FocusOutput(2));
+    ops.push(Op::AddWindow {
+        params: TestWindowParams::new(4),
+    });
+    ops.push(Op::Communicate(4));
+    ops.push(Op::FocusOutput(1));
+    ops.push(Op::CompleteAnimations);
+
+    let mut layout = check_ops(ops);
+    // Default options, so windows 2 and 3 stack into the second column: the focused window is a
+    // stacked one, which is what made this show up in the first place.
+    assert_eq!(column_tile_counts(&layout), vec![1, 3]);
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::MoveWorkspaceToMonitor {
+                ws_name: None,
+                output_id: 2,
+            },
+            Op::CompleteAnimations,
+        ],
+    );
+    for id in 0..5 {
+        check_ops_on_layout(&mut layout, [Op::Communicate(id)]);
+    }
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations]);
+
+    // output2 is scale 2, so its working area is 640 logical pixels wide.
+    assert_ribbon_covers(&layout, "output2", 640., 16.);
+}
+
+#[test]
+fn plenum_move_window_horizontal_ejects_from_a_stack() {
+    // Three windows: one in the first column, two stacked in the second. Moving the focused
+    // window left must take that window out of the stack rather than dragging the whole stack
+    // past its neighbour.
+    let mut ops = plenum_ops(3);
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops(ops);
+    assert_eq!(column_tile_counts(&layout), vec![1, 2]);
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::MoveWindowHorizontal(ScrollDirection::Left),
+            Op::Communicate(0),
+            Op::Communicate(1),
+            Op::Communicate(2),
+            Op::CompleteAnimations,
+        ],
+    );
+    assert_eq!(column_tile_counts(&layout), vec![1, 1, 1]);
+
+    // A window that is already its whole column moves the column instead, so this is still a
+    // usable way to reorder the ribbon.
+    let ids: Vec<_> = {
+        let ws = layout.active_workspace().unwrap();
+        let mut by_x: Vec<_> = ws
+            .tiles_with_render_positions()
+            .map(|(t, pos, _)| (pos.x, *t.window().id()))
+            .collect();
+        by_x.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        by_x.into_iter().map(|(_, id)| id).collect()
+    };
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::MoveWindowHorizontal(ScrollDirection::Left),
+            Op::CompleteAnimations,
+        ],
+    );
+    let after: Vec<_> = {
+        let ws = layout.active_workspace().unwrap();
+        let mut by_x: Vec<_> = ws
+            .tiles_with_render_positions()
+            .map(|(t, pos, _)| (pos.x, *t.window().id()))
+            .collect();
+        by_x.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        by_x.into_iter().map(|(_, id)| id).collect()
+    };
+    assert_eq!(column_tile_counts(&layout), vec![1, 1, 1]);
+    assert_ne!(ids, after, "a lone column must still move");
+}
+
+/// Settles every client and finishes every animation, twice over: a rearrangement re-requests
+/// sizes, and the columns only take their final widths once the clients have answered.
+fn settle_all(layout: &mut Layout<TestWindow>, ids: impl IntoIterator<Item = usize> + Clone) {
+    for _ in 0..2 {
+        for id in ids.clone() {
+            check_ops_on_layout(layout, [Op::Communicate(id)]);
+        }
+    }
+    check_ops_on_layout(layout, [Op::CompleteAnimations]);
+}
+
+#[test]
+fn plenum_compress_lays_the_windows_out_as_a_grid() {
+    // The leftmost column is the master slot and holds one window whatever the count: a pair
+    // splits the screen, three put one beside a stack of two, four put one beside a stack of
+    // three. Past that a second stack column opens rather than the first one growing.
+    for (windows, shape) in [
+        (1usize, vec![1usize]),
+        (2, vec![1, 1]),
+        (3, vec![1, 2]),
+        (4, vec![1, 3]),
+        (5, vec![1, 2, 2]),
+        (6, vec![1, 2, 3]),
+        (9, vec![1, 4, 4]),
+    ] {
+        let mut ops = plenum_ops(windows);
+        ops.push(Op::CompleteAnimations);
+        let mut layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+
+        check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+        settle_all(&mut layout, 0..windows);
+
+        assert_eq!(
+            column_tile_counts(&layout),
+            shape,
+            "{windows} windows compressed to the wrong shape"
+        );
+        assert!(
+            !layout.active_workspace().unwrap().ribbon_overflows(),
+            "a compressed ribbon has nothing off screen"
+        );
+        assert_ribbon_covers(&layout, "output1", 1280., 16.);
+    }
+}
+
+#[test]
+fn plenum_compress_restores_the_arrangement_on_the_way_out() {
+    // Five columns, which is not a shape compression would ever produce, so getting it back is
+    // proof the arrangement was remembered rather than re-derived.
+    let mut ops = plenum_ops(5);
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+    let before_shape = column_tile_counts(&layout);
+    let before_widths = column_widths(&layout);
+    assert_eq!(before_shape, vec![1, 1, 1, 1, 1]);
+
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 0..5);
+    assert_eq!(column_tile_counts(&layout), vec![1, 2, 2]);
+
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 0..5);
+    assert_eq!(column_tile_counts(&layout), before_shape);
+    assert_eq!(column_widths(&layout), before_widths);
+}
+
+#[test]
+fn plenum_compress_remembers_what_was_rearranged_inside_it() {
+    // Compress, change the shape while compressed, leave, and come back: the second visit gets
+    // the layout as it was left, not a freshly derived grid.
+    let mut ops = plenum_ops(4);
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 0..4);
+    assert_eq!(column_tile_counts(&layout), vec![1, 3]);
+
+    // Eject one window from its stack, making a shape the grid would never pick for four.
+    check_ops_on_layout(&mut layout, [Op::FocusColumnLast, Op::CompleteAnimations]);
+    check_ops_on_layout(&mut layout, [Op::ShoveHorizontal(ScrollDirection::Right)]);
+    settle_all(&mut layout, 0..4);
+    let rearranged = column_tile_counts(&layout);
+    assert_ne!(rearranged, vec![1, 3]);
+
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 0..4);
+    assert_eq!(column_tile_counts(&layout), vec![1, 1, 1, 1]);
+
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 0..4);
+    assert_eq!(
+        column_tile_counts(&layout),
+        rearranged,
+        "the compressed view came back re-derived instead of as it was left"
+    );
+    assert_ribbon_covers(&layout, "output1", 1280., 16.);
+}
+
+#[test]
+fn plenum_compress_survives_windows_coming_and_going() {
+    // Opening and closing windows while compressed must not push anything off screen, and the
+    // remembered arrangements have to cope with a window set that no longer matches.
+    let mut ops = plenum_ops(4);
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 0..4);
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::AddWindow {
+                params: TestWindowParams::new(4),
+            },
+            Op::Communicate(4),
+        ],
+    );
+    settle_all(&mut layout, 0..5);
+    assert!(!layout.active_workspace().unwrap().ribbon_overflows());
+    assert_ribbon_covers(&layout, "output1", 1280., 16.);
+
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(0)]);
+    settle_all(&mut layout, 1..5);
+    assert!(!layout.active_workspace().unwrap().ribbon_overflows());
+    assert_ribbon_covers(&layout, "output1", 1280., 16.);
+
+    // The window that arrived while compressed is still there on the way out, and the one that
+    // closed is not.
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 1..5);
+    let ids: Vec<_> = render_xs(&layout).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, vec![1, 2, 3, 4]);
+}
+
+/// Render position of each window on the active workspace, keyed by window id.
+fn render_xs(layout: &Layout<TestWindow>) -> Vec<(usize, f64)> {
+    let ws = layout.active_workspace().unwrap();
+    let mut v: Vec<_> = ws
+        .tiles_with_render_positions()
+        .map(|(tile, pos, _)| (*tile.window().id(), pos.x))
+        .collect();
+    v.sort_by_key(|(id, _)| *id);
+    v
+}
+
+#[test]
+fn plenum_opening_a_second_window_holds_the_view_still() {
+    // Going from one column to two locks both to half the working area, so the view has exactly
+    // one position throughout and should never move. It used to: the incoming column was placed
+    // past the right edge -- the first column still being full width until its client answered
+    // -- and activating it sent the view chasing after it, only to be dragged back when the
+    // first column finally shrank. On screen that read as the first window sliding away and
+    // then sliding back in as it resized.
+    let mut layout = check_ops(vec![
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(0),
+        },
+        Op::Communicate(0),
+        Op::CompleteAnimations,
+    ]);
+
+    let view_pos =
+        |layout: &Layout<TestWindow>| layout.active_workspace().unwrap().scrolling().view_pos();
+    let before = view_pos(&layout);
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::AddWindow {
+            params: TestWindowParams::new(1),
+        }],
+    );
+
+    // Through the frames before the first client answers, and the ones after it does.
+    for step in 0..8 {
+        if step == 3 {
+            check_ops_on_layout(&mut layout, [Op::Communicate(0), Op::Communicate(1)]);
+        }
+        check_ops_on_layout(&mut layout, [Op::AdvanceAnimations { msec_delta: 16 }]);
+
+        assert_eq!(view_pos(&layout), before, "the view moved at step {step}");
+
+        // And the first window stays anchored where it opened, shrinking in place rather than
+        // travelling. Only the arriving window moves.
+        let first = render_xs(&layout)[0];
+        assert_eq!(first, (0, 16.), "the first window moved at step {step}");
+    }
+}
+
+#[test]
+fn plenum_closing_the_last_column_slides_the_rest_into_place() {
+    // Scrolled to the right-hand end of an overflowing ribbon, closing the last column leaves
+    // the view past the new end of it. The clamp corrects that on read, which is instant, so the
+    // remaining columns have to animate across the same distance -- otherwise they simply appear
+    // somewhere else on the next frame.
+    let mut ops = plenum_ops(4);
+    ops.push(Op::FocusColumnLast);
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+
+    let before = render_xs(&layout);
+    assert!(
+        layout.active_workspace().unwrap().ribbon_overflows(),
+        "the ribbon must overflow, or there is no scroll position to correct"
+    );
+
+    check_ops_on_layout(&mut layout, [Op::CloseWindow(3)]);
+
+    // The survivors are still exactly where they were: the correction has not been applied to
+    // the pixels yet, it is queued as an animation.
+    let after: Vec<_> = render_xs(&layout);
+    for (id, x) in &after {
+        let (_, was) = before.iter().find(|(i, _)| i == id).unwrap();
+        assert_eq!(x, was, "window {id} jumped instead of animating");
+    }
+
+    // Part-way through they are somewhere in between, and by the end they have arrived.
+    check_ops_on_layout(&mut layout, [Op::AdvanceAnimations { msec_delta: 32 }]);
+    let midway = render_xs(&layout);
+    assert!(
+        midway != after,
+        "the columns never moved, so nothing was animating"
+    );
+
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations]);
+    let settled = render_xs(&layout);
+    assert!(settled != midway, "the animation never finished");
+    assert_ribbon_covers(&layout, "output1", 1280., 16.);
+}
+
+#[test]
+fn plenum_unmaximizing_gives_the_column_back_its_share() {
+    // A column that is maximized or fullscreen steps out of the ribbon's sizing policy, and the
+    // policy was only ever recomputed when the column count changed -- so a column coming back
+    // kept whatever width it had been left with, and the lone column that should fill the
+    // working area sat at its preset width with wallpaper beside it. Found by the fuzzer, which
+    // reached it through the width toggle clearing the maximized flag.
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::Communicate(1),
+        Op::MaximizeWindowToEdges { id: None },
+        Op::Communicate(1),
+        Op::CompleteAnimations,
+        Op::SwitchPresetColumnWidth,
+        Op::Communicate(1),
+        Op::CompleteAnimations,
+    ];
+    let layout = check_ops(ops);
+
+    assert_eq!(column_widths(&layout), vec![1280. - 16. * 2.]);
+    assert_ribbon_covers(&layout, "output1", 1280., 16.);
+}
+
+#[test]
+fn plenum_ejecting_from_a_stack_holds_the_view_still() {
+    // One column beside a stack of three. Ejecting a window out of the stack makes a third
+    // column, and three columns cover the working area exactly -- so the view has one position
+    // and should never leave it. It used to: the new column was placed past the right edge while
+    // the ribbon was still two wide columns, activating it dragged the view across the whole
+    // workspace, and everything slid back when the widths landed.
+    let mut ops = plenum_ops(4);
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops(ops);
+    assert_eq!(column_tile_counts(&layout), vec![1, 3]);
+
+    let view_pos =
+        |layout: &Layout<TestWindow>| layout.active_workspace().unwrap().scrolling().view_pos();
+    let before = view_pos(&layout);
+    let first_window = render_xs(&layout)[0];
+
+    check_ops_on_layout(&mut layout, [Op::ConsumeOrExpelWindowRight { id: None }]);
+
+    for step in 0..8 {
+        if step == 4 {
+            for id in 0..4 {
+                check_ops_on_layout(&mut layout, [Op::Communicate(id)]);
+            }
+        }
+        check_ops_on_layout(&mut layout, [Op::AdvanceAnimations { msec_delta: 24 }]);
+
+        assert_eq!(view_pos(&layout), before, "the view moved at step {step}");
+        assert_eq!(
+            render_xs(&layout)[0],
+            first_window,
+            "the untouched column moved at step {step}"
+        );
+    }
+
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations]);
+    assert_eq!(column_tile_counts(&layout), vec![1, 2, 1]);
+    assert_ribbon_covers(&layout, "output1", 1280., 16.);
+}
+
+#[test]
+fn plenum_compress_rederives_the_grid_when_the_windows_changed() {
+    // Compress four windows, leave, open two more, and come back. The stored grid no longer
+    // describes the workspace, and restoring it would put the two newcomers in columns of their
+    // own -- six columns at a sixth each, which is a row, not a grid. Derive a fresh one instead.
+    let mut ops = plenum_ops(4);
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 0..4);
+    assert_eq!(column_tile_counts(&layout), vec![1, 3]);
+
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 0..4);
+
+    for id in 4..6usize {
+        check_ops_on_layout(
+            &mut layout,
+            [
+                Op::AddWindow {
+                    params: TestWindowParams::new(id),
+                },
+                Op::Communicate(id),
+            ],
+        );
+    }
+    settle_all(&mut layout, 0..6);
+
+    check_ops_on_layout(&mut layout, [Op::ToggleWorkspaceCompressed]);
+    settle_all(&mut layout, 0..6);
+    assert_eq!(column_tile_counts(&layout), vec![1, 2, 3]);
+    assert_ribbon_covers(&layout, "output1", 1280., 16.);
+}
+
+#[test]
+fn plenum_stack_merges_the_focused_window_into_its_neighbour() {
+    // One window on the left, three stacked on the right, focused on one of the stack. Stacking
+    // left moves *that window* into the left column, which is what turns this arrangement into a
+    // two-by-two. Pulling the left window into the stack instead -- the other reading of
+    // "combine these two" -- would give a single column of four, which is not a grid.
+    let mut ops = plenum_ops(4);
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops(ops);
+    assert_eq!(column_tile_counts(&layout), vec![1, 3]);
+
+    check_ops_on_layout(&mut layout, [Op::StackIntoNeighbour(ScrollDirection::Left)]);
+    settle_all(&mut layout, 0..4);
+    assert_eq!(column_tile_counts(&layout), vec![2, 2]);
+    assert_ribbon_covers(&layout, "output1", 1280., 16.);
+
+    // Ribbon order became stack order: the window that moved left came from the right of the one
+    // already there, so it sits below it.
+    let left_column: Vec<_> = {
+        let ws = layout.active_workspace().unwrap();
+        let mut by_y: Vec<_> = ws
+            .tiles_with_render_positions()
+            .filter(|(_, pos, _)| pos.x < 300.)
+            .map(|(t, pos, _)| (pos.y, *t.window().id()))
+            .collect();
+        by_y.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        by_y.into_iter().map(|(_, id)| id).collect()
+    };
+    assert_eq!(left_column.len(), 2);
+    assert_eq!(left_column[0], 0, "the window already there stays on top");
+
+    // And it goes back: stacking right returns the focused window to the other column, at the
+    // top, since it came from the left of it.
+    check_ops_on_layout(
+        &mut layout,
+        [Op::StackIntoNeighbour(ScrollDirection::Right)],
+    );
+    settle_all(&mut layout, 0..4);
+    assert_eq!(column_tile_counts(&layout), vec![1, 3]);
+}
+
+#[test]
+fn plenum_stack_does_nothing_at_the_ends_of_the_ribbon() {
+    // There is no column out there to merge into, and quietly making one would be the shove,
+    // which has its own keys.
+    let mut ops = plenum_ops(2);
+    ops.push(Op::FocusColumnFirst);
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+    assert_eq!(column_tile_counts(&layout), vec![1, 1]);
+
+    check_ops_on_layout(&mut layout, [Op::StackIntoNeighbour(ScrollDirection::Left)]);
+    settle_all(&mut layout, 0..2);
+    assert_eq!(column_tile_counts(&layout), vec![1, 1]);
+
+    // Two windows side by side do merge into one stack, though.
+    check_ops_on_layout(
+        &mut layout,
+        [Op::StackIntoNeighbour(ScrollDirection::Right)],
+    );
+    settle_all(&mut layout, 0..2);
+    assert_eq!(column_tile_counts(&layout), vec![2]);
+}
+
+/// The furthest any window strays from its final position over the course of an animation,
+/// measured against how far it had to travel in the first place.
+///
+/// A window that is on its way somewhere starts out exactly that far from it and closes the gap.
+/// Anything much larger means it went the wrong way first.
+#[track_caller]
+fn max_detour(
+    layout: &mut Layout<TestWindow>,
+    ids: impl IntoIterator<Item = usize> + Clone,
+) -> f64 {
+    let mut path: Vec<Vec<(usize, f64)>> = vec![render_xs(layout)];
+    for _ in 0..40 {
+        check_ops_on_layout(layout, [Op::AdvanceAnimations { msec_delta: 16 }]);
+        path.push(render_xs(layout));
+    }
+    settle_all(layout, ids);
+
+    let settled = render_xs(layout);
+    let mut detour: f64 = 0.;
+    for frame in path {
+        for (id, x) in frame {
+            let (_, end) = settled.iter().find(|(other, _)| *other == id).unwrap();
+            detour = detour.max((x - end).abs());
+        }
+    }
+    detour
+}
+
+#[test]
+fn plenum_swapping_a_window_does_not_sweep_the_whole_ribbon() {
+    // One window on the left, one in the middle, two stacked on the right. Swapping the middle
+    // one rightwards is a removal followed by an insertion, and the removal alone takes the
+    // ribbon down to two columns: the width policy relaid it out at half each, the view was
+    // clamped to that arrangement, and every column was sent sliding towards it -- only for the
+    // insertion to put the third column back and start the journey home. On screen the whole
+    // screenful of windows swept sideways and returned.
+    let mut ops = plenum_ops(4);
+    ops.push(Op::FocusWindow(3));
+    ops.push(Op::ConsumeOrExpelWindowLeft { id: None });
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops_with_options(plenum_options_no_stacking(), ops);
+    settle_all(&mut layout, 0..4);
+    assert_eq!(column_tile_counts(&layout), vec![1, 1, 2]);
+
+    check_ops_on_layout(&mut layout, [Op::FocusWindow(1), Op::CompleteAnimations]);
+    let before = render_xs(&layout);
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::SwapWindowInDirection(ScrollDirection::Right)],
+    );
+
+    // Every window starts from where it was: the operation is animated, not applied outright.
+    let started = render_xs(&layout);
+    for (id, x) in &started {
+        let (_, was) = before.iter().find(|(i, _)| i == id).unwrap();
+        assert!(
+            (x - was).abs() < 1.,
+            "window {id} jumped from {was} to {x} instead of animating"
+        );
+    }
+
+    // And from there each of them heads for its destination and stops. A column is about 416
+    // wide here, so the detour the bug produced was a column's worth on top of the real move;
+    // the real moves themselves are all well under one.
+    let detour = max_detour(&mut layout, 0..4);
+    assert!(
+        detour < 440.,
+        "windows travelled {detour} away from where they ended up, so the ribbon swept"
+    );
+    assert_eq!(column_tile_counts(&layout), vec![1, 1, 2]);
+    assert_ribbon_covers(&layout, "output1", 1280., 16.);
 }
